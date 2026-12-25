@@ -1,0 +1,102 @@
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mix_revision.project import ImportErrorDetail, create_project
+
+
+class ProjectImportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dest = self.root / "project"
+
+    def wav(self, name, channels=1, width=2, rate=48000, frames=20):
+        path = self.root / name
+        with wave.open(str(path), "wb") as output:
+            output.setnchannels(channels)
+            output.setsampwidth(width)
+            output.setframerate(rate)
+            output.writeframes(bytes(channels * width * frames))
+        return path
+
+    def create(self, stems, **kwargs):
+        return create_project(self.dest, stems, alignment_confirmed=kwargs.get("aligned", True),
+                              no_protected_regions=kwargs.get("no_protected", True))
+
+    def test_valid_formats_preserve_sources_and_record_manifest(self):
+        sources = [self.wav("mono.wav"), self.wav("stereo24.wav", channels=2, width=3)]
+        originals = [path.read_bytes() for path in sources]
+        result = self.create(sources)
+        self.assertEqual(json.loads((self.dest / "project.json").read_text(encoding="utf-8")), result)
+        self.assertEqual(result["protected_regions"], [])
+        self.assertEqual([item["frame_count"] for item in result["stems"]], [20, 20])
+        self.assertEqual([item["channels"] for item in result["stems"]], [1, 2])
+        for path, original, entry in zip(sources, originals, result["stems"]):
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(entry["sha256"], hashlib.sha256(original).hexdigest())
+            self.assertEqual(Path(entry["source_path"]), path.resolve())
+
+    def test_explicit_confirmations_required(self):
+        source = self.wav("source.wav")
+        for kwargs in ({"aligned": False}, {"no_protected": False}):
+            with self.assertRaisesRegex(ImportErrorDetail, "[Cc]onfirm"):
+                self.create([source], **kwargs)
+        self.assertFalse(self.dest.exists())
+
+    def test_mismatch_and_duplicate_rejected(self):
+        a = self.wav("a.wav")
+        for b in (self.wav("rate.wav", rate=44100), self.wav("length.wav", frames=21), a):
+            with self.assertRaises(ImportErrorDetail):
+                self.create([a, b])
+            self.assertFalse(self.dest.exists())
+
+    def test_unsupported_and_malformed_rejected(self):
+        eight = self.wav("eight.wav", width=1)
+        truncated = self.wav("truncated.wav")
+        truncated.write_bytes(truncated.read_bytes()[:-1])
+        extensible = self.wav("extensible.wav")
+        data = bytearray(extensible.read_bytes())
+        struct.pack_into("<H", data, 20, 0xFFFE)
+        extensible.write_bytes(data)
+        for path in (eight, truncated, extensible):
+            with self.assertRaises(ImportErrorDetail):
+                self.create([path])
+            self.assertFalse(self.dest.exists())
+
+    def test_existing_destination_is_untouched(self):
+        source = self.wav("source.wav")
+        self.dest.mkdir()
+        sentinel = self.dest / "project.json"
+        sentinel.write_text("keep", encoding="utf-8")
+        with self.assertRaisesRegex(ImportErrorDetail, "already exists"):
+            self.create([source])
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+
+    def test_source_change_is_detected(self):
+        source = self.wav("source.wav")
+        with patch("mix_revision.project._hash_file", side_effect=["first", "second"]):
+            with self.assertRaisesRegex(ImportErrorDetail, "changed during import"):
+                self.create([source])
+        self.assertFalse(self.dest.exists())
+
+    def test_manifest_publish_failure_does_not_publish_partial_file(self):
+        source = self.wav("source.wav")
+        publish = "rename" if sys.platform == "win32" else "link"
+        with patch(f"mix_revision.project.os.{publish}", side_effect=OSError("publish failed")):
+            with self.assertRaisesRegex(ImportErrorDetail, "publish failed"):
+                self.create([source])
+        self.assertFalse((self.dest / "project.json").exists())
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

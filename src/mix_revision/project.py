@@ -1,0 +1,130 @@
+"""Create a project referencing validated, aligned PCM WAV files."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import uuid
+
+
+class ImportErrorDetail(ValueError):
+    """A recoverable project import error for presentation to the user."""
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _inspect_wav(path: Path) -> dict:
+    """Validate RIFF boundaries and the supported PCM subset without decoding."""
+    size = path.stat().st_size
+    with path.open("rb") as source:
+        header = source.read(12)
+        if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+            raise ImportErrorDetail(f"{path.name}: expected a RIFF/WAVE file.")
+        if struct.unpack_from("<I", header, 4)[0] + 8 != size:
+            raise ImportErrorDetail(f"{path.name}: RIFF size does not match the file; export a complete WAV.")
+        fmt = None
+        data_size = None
+        while source.tell() < size:
+            chunk = source.read(8)
+            if len(chunk) != 8:
+                raise ImportErrorDetail(f"{path.name}: incomplete WAV chunk header.")
+            chunk_id, length = struct.unpack("<4sI", chunk)
+            end = source.tell() + length
+            padded_end = end + (length & 1)
+            if padded_end > size:
+                raise ImportErrorDetail(f"{path.name}: truncated WAV chunk.")
+            if chunk_id == b"fmt ":
+                if fmt is not None or length < 16:
+                    raise ImportErrorDetail(f"{path.name}: invalid or duplicate format chunk.")
+                fmt = struct.unpack("<HHIIHH", source.read(16))
+            elif chunk_id == b"data":
+                if data_size is not None:
+                    raise ImportErrorDetail(f"{path.name}: multiple data chunks are unsupported.")
+                data_size = length
+            source.seek(padded_end)
+        if fmt is None or data_size is None:
+            raise ImportErrorDetail(f"{path.name}: WAV needs a format chunk and data chunk.")
+        tag, channels, rate, byte_rate, block_align, bits = fmt
+        if tag != 1 or channels not in (1, 2) or bits not in (16, 24):
+            raise ImportErrorDetail(f"{path.name}: use mono or stereo 16-bit or 24-bit integer PCM WAV (format tag 1).")
+        expected_align = channels * (bits // 8)
+        if rate <= 0 or block_align != expected_align or byte_rate != rate * block_align:
+            raise ImportErrorDetail(f"{path.name}: invalid PCM sample rate or block alignment.")
+        if data_size == 0 or data_size % block_align:
+            raise ImportErrorDetail(f"{path.name}: audio data must contain complete nonempty sample frames.")
+        return {"sample_rate": rate, "channels": channels, "bits_per_sample": bits,
+                "frame_count": data_size // block_align, "format_tag": tag}
+
+
+def create_project(destination: str | Path, stems: list[str | Path], *,
+                   alignment_confirmed: bool, no_protected_regions: bool) -> dict:
+    """Validate all inputs and create a new manifest without changing originals."""
+    if alignment_confirmed is not True:
+        raise ImportErrorDetail("Confirm that every stem starts at the same timeline frame zero.")
+    if no_protected_regions is not True:
+        raise ImportErrorDetail("Explicitly confirm that there are no protected regions; region editing is not available yet.")
+    if not stems:
+        raise ImportErrorDetail("Select at least one stem.")
+    dest = Path(destination).expanduser().resolve()
+    if dest.exists():
+        raise ImportErrorDetail(f"Project destination already exists: {dest}. Choose a new directory.")
+    entries = []
+    seen = set()
+    expected = None
+    try:
+        for supplied in stems:
+            path = Path(supplied).expanduser().resolve(strict=True)
+            if not path.is_file():
+                raise ImportErrorDetail(f"{path}: select a regular WAV file.")
+            # Resolving links and checking samefile prevents importing the same source twice.
+            if any(os.path.samefile(path, other) for other in seen):
+                raise ImportErrorDetail(f"{path.name}: the same source was selected more than once.")
+            seen.add(path)
+            before = _hash_file(path)
+            info = _inspect_wav(path)
+            after = _hash_file(path)
+            if before != after:
+                raise ImportErrorDetail(f"{path.name}: source changed during import; restore it and retry.")
+            shape = (info["sample_rate"], info["frame_count"])
+            if expected is not None and shape != expected:
+                raise ImportErrorDetail(f"{path.name}: all stems must have the same sample rate and frame count; export aligned stems and retry.")
+            expected = shape
+            entries.append({"id": str(uuid.uuid4()), "source_path": str(path), "sha256": before, **info})
+        # Recheck earlier files after inspecting the last source.
+        for entry in entries:
+            if _hash_file(Path(entry["source_path"])) != entry["sha256"]:
+                raise ImportErrorDetail(f"{Path(entry['source_path']).name}: source changed during import; restore it and retry.")
+        manifest = {"schema_version": 1, "project_id": str(uuid.uuid4()),
+                    "revision_id": str(uuid.uuid4()), "alignment_confirmed": True,
+                    "protected_regions": [], "stems": entries}
+        dest.mkdir(parents=False, exist_ok=False)
+        # Publish only a complete manifest, without replacing an existing path.
+        temporary = dest / f".project-{uuid.uuid4().hex}.tmp"
+        try:
+            with temporary.open("x", encoding="utf-8", newline="\n") as output:
+                json.dump(manifest, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+                output.flush()
+                os.fsync(output.fileno())
+            if os.name == "nt":
+                # Windows rename fails if the destination already exists.
+                os.rename(temporary, dest / "project.json")
+            else:
+                # A hard link publishes atomically without replacing an existing file.
+                os.link(temporary, dest / "project.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+        return manifest
+    except ImportErrorDetail:
+        raise
+    except (OSError, struct.error) as exc:
+        raise ImportErrorDetail(f"Could not import project: {exc}. Check the file and directory permissions and retry.") from exc
