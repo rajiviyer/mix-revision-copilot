@@ -6,6 +6,8 @@ Review response: clarified the exact gain envelope and rounding, a consistent sa
 
 Re-review response: made the optional verification report explicit in the error envelope, separated reference and preview peak errors, corrected the README's conversion and confirmation sequence, and selected SHA-256 for integrity hashes. Awaiting independent re-review.
 
+Further review response: specified the exact versioned parameter serialization, including ID encoding, frame representation, gain bit pattern and an example, so the SHA-256 digest is reproducible.
+
 ## Outcome
 
 Agree on the product contract, boundaries, safety invariants, tool interfaces, and implementation sequence before writing application code.

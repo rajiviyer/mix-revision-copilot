@@ -32,7 +32,17 @@ Verification results always include a complete structured report when a run comp
 
 Check the reference peak first. If it exceeds 1.0, return `REFERENCE_PEAK_EXCEEDED`, even if the preview would also exceed the limit; changing only the requested gain cannot repair the reference. Return `PREVIEW_PEAK_EXCEEDED` only when the reference passes and the preview exceeds the limit.
 
-Use SHA-256 over the exact file bytes for sources, reference and preview mixes, and per-stem evidence; store each digest as 64 lowercase hexadecimal characters. Bind reports to these digests and a SHA-256 digest of the edit parameters. Serialize the parameters for hashing as UTF-8 JSON using a versioned canonical format to be specified and tested before implementation; include its version in the render manifest and report. Never hash decoded audio in place of the original file bytes when checking source integrity.
+Use SHA-256 over the exact file bytes for sources, reference and preview mixes, and per-stem evidence; store each digest as 64 lowercase hexadecimal characters. Bind reports to these digests and a SHA-256 digest of the edit parameters. Never hash decoded audio in place of the original file bytes when checking source integrity.
+
+Parameter serialization version `mix-revision-edit-v1` is the UTF-8 encoding of this JSON array, with exactly the shown field order, no whitespace, no byte-order mark, and no trailing newline:
+
+`["mix-revision-edit-v1","<project_id_hex>","<project_revision_hex>","<stem_id_hex>","<start_frame>","<end_frame>","<gain_db_bits>"]`
+
+Each ID field is the lowercase hexadecimal encoding of the exact UTF-8 bytes of its identifier, without Unicode normalization. Frame fields are nonnegative base-10 integers encoded as strings with no leading zeroes except `0`. `gain_db_bits` is the 16 lowercase hexadecimal digits of the IEEE 754 binary64 bit pattern for the validated finite gain, most significant byte first; normalize either signed zero to positive zero before confirmation, hashing, and rendering. All array elements are strings, and their restricted characters require no JSON escaping. Hash exactly these serialized bytes, not a language-specific JSON object's output. For example, project ID `p`, revision `r1`, stem ID `v`, frames 0 and 48000, and gain -2.0 serialize as:
+
+`["mix-revision-edit-v1","70","7231","76","0","48000","c000000000000000"]`
+
+Its SHA-256 digest is `ffc72a035aa91f60bda40f2711f19ab9fbc23b5856979bc0890d9e74f385e010`. The render manifest and verification report include the serialization version, parameter digest and the resolved parameters. Implementation tests must use this exact byte sequence and digest, and cover non-ASCII IDs, signed zero, and frame boundaries.
 
 ## Gain envelope
 
