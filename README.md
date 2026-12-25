@@ -11,7 +11,7 @@ The first workflow will import aligned producer-supplied stems, apply a requeste
 
 ## Development status
 
-The import capability is intended to be called by the application UI. It references source files in place and records hashes; users must confirm that stems share frame-zero alignment. This increment supports only projects explicitly confirmed to have no protected regions. Run its tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
+The import capability is intended to be called by the application UI. It references source files in place and records hashes; users must confirm that stems share frame-zero alignment. This increment supports only projects explicitly confirmed to have no protected regions. Project publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run its tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
 
 ## Planned tool examples
 

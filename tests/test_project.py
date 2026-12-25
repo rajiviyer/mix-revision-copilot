@@ -1,4 +1,5 @@
 import hashlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,13 @@ class ProjectImportTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX byte filenames are unavailable on Windows")
     def test_non_utf8_filename_round_trips_through_manifest(self):
         source_bytes = os.fsencode(self.root) + b"/stem-\xff.wav"
-        with open(source_bytes, "wb") as raw:
+        try:
+            raw = open(source_bytes, "wb")
+        except OSError as exc:
+            if exc.errno in (errno.EILSEQ, errno.EINVAL):
+                self.skipTest("filesystem rejects non-UTF-8 filenames")
+            raise
+        with raw:
             with wave.open(raw, "wb") as output:
                 output.setnchannels(1)
                 output.setsampwidth(2)
@@ -94,7 +101,7 @@ class ProjectImportTests(unittest.TestCase):
         source = Path(os.fsdecode(source_bytes))
         result = self.create([source])
         saved = json.loads((self.dest / "project.json").read_text(encoding="utf-8"))
-        self.assertEqual(os.fsencode(saved["stems"][0]["source_path"]), source_bytes)
+        self.assertEqual(os.fsencode(saved["stems"][0]["source_path"]), os.fsencode(source.resolve()))
         self.assertEqual(saved, result)
 
     def test_source_change_is_detected(self):
@@ -106,12 +113,28 @@ class ProjectImportTests(unittest.TestCase):
 
     def test_manifest_publish_failure_does_not_publish_partial_file(self):
         source = self.wav("source.wav")
-        publish = "rename" if sys.platform == "win32" else "link"
-        with patch(f"mix_revision.project.os.{publish}", side_effect=OSError("publish failed")):
+        with patch("mix_revision.project._publish_manifest", side_effect=OSError("publish failed")):
             with self.assertRaisesRegex(ImportErrorDetail, "publish failed"):
                 self.create([source])
         self.assertFalse((self.dest / "project.json").exists())
         self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_publish_does_not_overwrite_existing_manifest(self):
+        from mix_revision.project import _publish_manifest
+        source = self.root / "staged"
+        target = self.root / "existing"
+        source.write_text("new", encoding="utf-8")
+        target.write_text("keep", encoding="utf-8")
+        with self.assertRaises(OSError):
+            _publish_manifest(source, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(source.read_text(encoding="utf-8"), "new")
+
+    def test_project_publication_does_not_require_hard_links(self):
+        source = self.wav("source.wav")
+        with patch("mix_revision.project.os.link", side_effect=OSError("hard links unsupported")):
+            result = self.create([source])
+        self.assertEqual(json.loads((self.dest / "project.json").read_text(encoding="utf-8")), result)
 
 
 if __name__ == "__main__":

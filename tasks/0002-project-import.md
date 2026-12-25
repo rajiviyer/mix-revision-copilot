@@ -13,6 +13,7 @@ Create a standalone local project manifest from explicitly aligned, user-selecte
 - Record stable project, revision and stem IDs, resolved source paths, format metadata and SHA-256 hashes. Record explicitly whether protected regions exist; this task supports an explicit empty set, with region editing deferred to a later task.
 - Reference original files in place; never overwrite them. Detect a source that changes during import and fail without creating a valid project. Reject invalid files with actionable errors.
 - Store the manifest in a newly created project directory, without overwriting existing projects. A failed import must not publish a valid manifest.
+- Publish with an atomic non-overwriting rename on Windows, Linux or macOS, without requiring hard links. If the platform or filesystem cannot provide that operation, fail safely rather than replace a file.
 - Test compatible mono/stereo and 16/24-bit files, malformed and unsupported WAVs, alignment and shape mismatches, unchanged originals, existing destinations, and changed sources.
 
 ## Out of scope

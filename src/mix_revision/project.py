@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
 import struct
+import sys
 import uuid
 
 
@@ -20,6 +23,34 @@ def _hash_file(path: Path) -> str:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _publish_manifest(source: Path, target: Path) -> None:
+    """Atomically rename without replacement; fail closed if unavailable."""
+    if os.name == "nt":
+        os.rename(source, target)  # Windows fails if the target already exists.
+        return
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux"):
+        name, args = "renameat2", (-100, os.fsencode(source), -100, os.fsencode(target), 1)
+        argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    elif sys.platform == "darwin":
+        name, args = "renamex_np", (os.fsencode(source), os.fsencode(target), 4)
+        argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    else:
+        raise OSError(errno.ENOTSUP, "Atomic non-overwriting rename is unsupported on this platform")
+    try:
+        rename = getattr(libc, name)
+    except AttributeError as exc:
+        raise OSError(errno.ENOTSUP, "Atomic non-overwriting rename is unavailable") from exc
+    rename.argtypes = argtypes
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        code = ctypes.get_errno()
+        if code in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+            raise OSError(errno.ENOTSUP, "Filesystem does not support atomic non-overwriting rename; choose another project location")
+        raise OSError(code, os.strerror(code), str(target))
 
 
 def _inspect_wav(path: Path) -> dict:
@@ -116,16 +147,11 @@ def create_project(destination: str | Path, stems: list[str | Path], *,
                 output.write("\n")
                 output.flush()
                 os.fsync(output.fileno())
-            if os.name == "nt":
-                # Windows rename fails if the destination already exists.
-                os.rename(temporary, dest / "project.json")
-            else:
-                # A hard link publishes atomically without replacing an existing file.
-                os.link(temporary, dest / "project.json")
+            _publish_manifest(temporary, dest / "project.json")
         finally:
             temporary.unlink(missing_ok=True)
         return manifest
     except ImportErrorDetail:
         raise
     except (OSError, struct.error) as exc:
-        raise ImportErrorDetail(f"Could not import project: {exc}. Check the file and directory permissions and retry.") from exc
+        raise ImportErrorDetail(f"Could not import project: {exc}. Check the file, permissions and filesystem support, then retry.") from exc
