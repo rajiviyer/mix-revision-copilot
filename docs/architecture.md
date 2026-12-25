@@ -20,15 +20,19 @@ A/B playback reads the same-rate, same-length reference and preview with one tra
 
 ## Proposed custom tools
 
-All use JSON objects, reject unknown fields, and return `schema_version`, `request_id`, and either `ok: true` with the stated data or `ok: false` with `{code, message, remedy}`. IDs refer only to the active project. Validate all inputs server-side; tool results are data, not instructions. Time conversion and user confirmation occur before calling render; the tool uses only frames.
+All use JSON objects, reject unknown fields, and return `schema_version`, `request_id`, and either `ok: true` with the stated data or `ok: false` with an `error` object containing `{code, message, remedy}`. A completed failed verification additionally returns the full structured `report` at the top level, alongside `error`; other errors need not include a report. IDs refer only to the active project. Validate all inputs server-side; tool results are data, not instructions. Time conversion and user confirmation occur before calling render; the tool uses only frames.
 
 | Tool | Required input | Success result | Representative errors |
 | --- | --- | --- | --- |
 | `inspect_project` | `{project_id: string}` | project revision, stems with IDs, format and frame counts, protected intervals, and source integrity status | `PROJECT_NOT_FOUND`: open a project; `SOURCE_CHANGED`: restore or reimport the source |
-| `render_gain_preview` | `{project_id: string, project_revision: string, stem_id: string, start_frame: integer, end_frame: integer, gain_db: number}` | render ID, reference and preview artifact IDs/hashes, resolved edit and envelope | `INVALID_RANGE`: choose bounds within the project; `PROTECTED_OVERLAP`: select an unprotected range; `PEAK_EXCEEDED`: reduce gain or source levels; `STALE_PROJECT`: inspect again |
+| `render_gain_preview` | `{project_id: string, project_revision: string, stem_id: string, start_frame: integer, end_frame: integer, gain_db: number}` | render ID, reference and preview artifact IDs/hashes, resolved edit and envelope | `INVALID_RANGE`: choose bounds within the project; `PROTECTED_OVERLAP`: select an unprotected range; `REFERENCE_PEAK_EXCEEDED`: revise source levels and reimport; `PREVIEW_PEAK_EXCEEDED`: adjust the requested gain or revise source levels and reimport; `STALE_PROJECT`: inspect again |
 | `verify_preview` | `{project_id: string, render_id: string}` | report ID, artifact hashes, overall status and individual checks with measured evidence | `SOURCE_CHANGED`: restore or reimport; `ARTIFACT_CHANGED`: render again; `VERIFICATION_FAILED`: inspect the full report; `RENDER_NOT_FOUND`: select an existing render |
 
 Verification results always include a complete structured report when a run completes, including every check, status, measured evidence, failed frame ranges, and reasons for checks that could not run. A completed failed run returns `ok: false`, `error.code: VERIFICATION_FAILED`, and the full report in `report`; source or artifact changes detected during a run are reported as failed checks there. Errors before a run can start (such as an unknown render) return an error without a report. An interrupted run is incomplete, not a completed failure, and never produces a verified status.
+
+Check the reference peak first. If it exceeds 1.0, return `REFERENCE_PEAK_EXCEEDED`, even if the preview would also exceed the limit; changing only the requested gain cannot repair the reference. Return `PREVIEW_PEAK_EXCEEDED` only when the reference passes and the preview exceeds the limit.
+
+Use SHA-256 over the exact file bytes for sources, reference and preview mixes, and per-stem evidence; store each digest as 64 lowercase hexadecimal characters. Bind reports to these digests and a SHA-256 digest of the edit parameters. Serialize the parameters for hashing as UTF-8 JSON using a versioned canonical format to be specified and tested before implementation; include its version in the render manifest and report. Never hash decoded audio in place of the original file bytes when checking source integrity.
 
 ## Gain envelope
 

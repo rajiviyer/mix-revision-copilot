@@ -14,7 +14,7 @@ The first workflow will import aligned producer-supplied stems, apply a requeste
 | Example request | Tool |
 | --- | --- |
 | “What stems and protected regions are in this project?” | `inspect_project` |
-| “Turn the vocal down 2 dB from 12 to 18 seconds.” | `render_gain_preview` |
+| “Turn the vocal down 2 dB from 12 to 18 seconds.” | The application converts seconds to frames and displays the resolved edit; after the user confirms it, `render_gain_preview` receives the frame bounds. |
 | “Check that the preview respects the edit and protected regions.” | `verify_preview` |
 
 These are proposed interfaces, not available commands. See the architecture for arguments, results, and errors.
