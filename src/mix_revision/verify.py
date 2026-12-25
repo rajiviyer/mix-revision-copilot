@@ -53,6 +53,22 @@ def _regular_file(path):
         raise OSError(f"{path.name} must be a regular file, not a link or reparse point")
 
 
+def _has_file_identity(path):
+    return bool(path.stat().st_ino)
+
+
+def _aliases_source(artifact, source):
+    """Use content as a conservative fallback when file IDs are unavailable.
+
+    A source is PCM and a valid output is IEEE-float WAV, so equal byte hashes
+    cannot describe a valid source/output pair. Rejecting equal hashes also
+    catches hard links on filesystems that report zero as the file ID.
+    """
+    if _has_file_identity(artifact) and _has_file_identity(source):
+        return os.path.samefile(artifact, source)
+    return _hash_file(artifact) == _hash_file(source)
+
+
 def _output_files(manifest_path, project_path, directory, source_paths):
     """Check output locations, including hard links to source media."""
     _regular_file(manifest_path)
@@ -60,7 +76,7 @@ def _output_files(manifest_path, project_path, directory, source_paths):
     for name in NAMES:
         artifact = directory / name
         _regular_file(artifact)
-        if any(os.path.samefile(artifact, source) for source in source_paths):
+        if any(_aliases_source(artifact, source) for source in source_paths):
             raise OSError(f"{name} aliases an original source; render again")
 
 

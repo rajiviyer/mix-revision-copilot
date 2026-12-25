@@ -215,6 +215,25 @@ class VerificationTests(unittest.TestCase):
         report = self.verify()
         self.assertEqual(report["checks"]["artifacts"]["status"], "failed")
         self.assertIn("aliases an original source", report["checks"]["artifacts"]["reason"])
+        with patch("mix_revision.verify._has_file_identity", return_value=False):
+            report = self.verify()
+        self.assertEqual(report["checks"]["artifacts"]["status"], "failed")
+
+    def test_missing_file_identity_accepts_distinct_valid_files(self):
+        with patch("mix_revision.verify._has_file_identity", return_value=False), \
+             patch("mix_revision.verify.os.path.samefile", return_value=True) as samefile:
+            report = self.verify()
+            self.assertEqual(report["status"], "passed")
+            self.assertTrue(report_is_current(self.project_dir, report))
+            samefile.assert_not_called()
+
+    def test_missing_file_identity_rejects_identical_source_bytes(self):
+        path = self.folder / "preview.wav"
+        path.write_bytes(self.source.read_bytes())
+        with patch("mix_revision.verify._has_file_identity", return_value=False):
+            report = self.verify()
+        self.assertEqual(report["checks"]["artifacts"]["status"], "failed")
+        self.assertIn("aliases an original source", report["checks"]["artifacts"]["reason"])
 
     def test_regular_file_rejects_windows_reparse_attribute(self):
         class ReparseFile:
