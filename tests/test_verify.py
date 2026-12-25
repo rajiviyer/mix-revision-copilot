@@ -1,18 +1,21 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import stat
 import struct
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mix_revision.project import create_project
 from mix_revision.render import _gain_multiplier, render_gain_preview
-from mix_revision.verify import VerificationError, _digest, report_is_current, verify_preview
+from mix_revision.verify import VerificationError, _digest, _regular_file, report_is_current, verify_preview
 
 
 class VerificationTests(unittest.TestCase):
@@ -160,7 +163,7 @@ class VerificationTests(unittest.TestCase):
         def changing(path):
             nonlocal calls
             result = real_hash(path)
-            if Path(path) == self.source:
+            if Path(path) == Path(self.project["stems"][0]["source_path"]):
                 calls += 1
                 if calls == 2:
                     return "changed"
@@ -171,6 +174,108 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaises(VerificationError):
                 self.verify()
         self.assertFalse(list((self.project_dir / "reports").glob("*.partial")))
+
+    def test_linked_manifests_and_artifacts_invalidate_reports(self):
+        report = self.verify()
+        paths = [self.folder / "render.json", self.project_dir / "project.json"]
+        paths.extend(self.folder / name for name in ("reference.wav", "preview.wav", "edited-stem.wav"))
+        for path in paths:
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                target = self.root / (path.name + ".copy")
+                target.write_bytes(original)
+                path.unlink()
+                try:
+                    try:
+                        path.symlink_to(target)
+                    except OSError as exc:
+                        self.skipTest(f"File symlinks unavailable: {exc}")
+                    self.assertFalse(report_is_current(self.project_dir, report))
+                    if path.name == "render.json":
+                        with self.assertRaises(VerificationError):
+                            self.verify()
+                    else:
+                        result = self.verify()
+                        check = "project" if path.name == "project.json" else "artifacts"
+                        self.assertEqual(result["checks"][check]["status"], "failed")
+                        self.assertEqual(result["status"], "failed")
+                finally:
+                    path.unlink(missing_ok=True)
+                    path.write_bytes(original)
+                    target.unlink(missing_ok=True)
+        self.assertTrue(report_is_current(self.project_dir, report))
+
+    def test_hard_link_to_source_is_rejected(self):
+        path = self.folder / "preview.wav"
+        path.unlink()
+        try:
+            os.link(self.source, path)
+        except OSError as exc:
+            self.skipTest(f"Hard links unavailable: {exc}")
+        report = self.verify()
+        self.assertEqual(report["checks"]["artifacts"]["status"], "failed")
+        self.assertIn("aliases an original source", report["checks"]["artifacts"]["reason"])
+
+    def test_regular_file_rejects_windows_reparse_attribute(self):
+        class ReparseFile:
+            name = "preview.wav"
+            def lstat(self):
+                return SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0x400)
+        with self.assertRaisesRegex(OSError, "reparse point"):
+            _regular_file(ReparseFile())
+
+    def test_file_replaced_by_link_during_verification_fails_binding(self):
+        from mix_revision import verify
+        path = self.folder / "edited-stem.wav"
+        target = self.root / "evidence-copy.wav"
+        target.write_bytes(path.read_bytes())
+        probe = self.root / "symlink-probe"
+        try:
+            probe.symlink_to(target)
+        except OSError as exc:
+            self.skipTest(f"File symlinks unavailable: {exc}")
+        probe.unlink()
+        real_hash = verify._hash_file
+        replaced = False
+        def changing(file):
+            nonlocal replaced
+            result = real_hash(file)
+            if Path(file).resolve() == path.resolve() and not replaced:
+                path.unlink()
+                try:
+                    path.symlink_to(target)
+                except OSError:
+                    path.write_bytes(target.read_bytes())
+                    raise
+                replaced = True
+            return result
+        with patch("mix_revision.verify._hash_file", side_effect=changing):
+            result = self.verify()
+        self.assertTrue(replaced)
+        self.assertEqual(result["checks"]["bindings"]["status"], "failed")
+        self.assertEqual(result["status"], "failed")
+
+    def test_file_replaced_by_link_during_freshness_check(self):
+        from mix_revision import verify
+        report = self.verify()
+        path = self.folder / "edited-stem.wav"
+        target = self.root / "evidence-copy.wav"
+        target.write_bytes(path.read_bytes())
+        probe = self.root / "symlink-probe"
+        try:
+            probe.symlink_to(target)
+        except OSError as exc:
+            self.skipTest(f"File symlinks unavailable: {exc}")
+        probe.unlink()
+        real_hash = verify._hash_file
+        def changing(file):
+            result = real_hash(file)
+            if Path(file).resolve() == path.resolve():
+                path.unlink()
+                path.symlink_to(target)
+            return result
+        with patch("mix_revision.verify._hash_file", side_effect=changing):
+            self.assertFalse(report_is_current(self.project_dir, report))
 
     def test_invalid_render_id_does_not_create_report(self):
         with self.assertRaises(VerificationError):

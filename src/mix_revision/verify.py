@@ -45,6 +45,25 @@ def _directory(path):
         raise OSError(f"{path.name} must be a regular directory, not a link or junction")
 
 
+def _regular_file(path):
+    """Reject links and other redirecting filesystem entries for project outputs."""
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+        raise OSError(f"{path.name} must be a regular file, not a link or reparse point")
+
+
+def _output_files(manifest_path, project_path, directory, source_paths):
+    """Check output locations, including hard links to source media."""
+    _regular_file(manifest_path)
+    _regular_file(project_path)
+    for name in NAMES:
+        artifact = directory / name
+        _regular_file(artifact)
+        if any(os.path.samefile(artifact, source) for source in source_paths):
+            raise OSError(f"{name} aliases an original source; render again")
+
+
 def _wav(path, tag, bits, channels, rate, frames):
     """Locate one complete WAV data chunk without using the renderer's parser."""
     size = path.stat().st_size
@@ -117,6 +136,7 @@ def verify_preview(project_dir, render_id):
         directory = renders / render_id
         _directory(directory)
         manifest_path = directory / "render.json"
+        _regular_file(manifest_path)
         manifest_hash = _hash_file(manifest_path)
         record = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -131,6 +151,7 @@ def verify_preview(project_dir, render_id):
                 record.get("schema_version") != 1 or record.get("render_id") != render_id or record.get("status") != "unverified"):
             raise ValueError("Invalid render manifest")
         project_path = root / "project.json"
+        _regular_file(project_path)
         snapshot = record["project_snapshot"]
         project_hash = _hash_file(project_path)
         project = json.loads(project_path.read_text(encoding="utf-8"))
@@ -205,6 +226,7 @@ def verify_preview(project_dir, render_id):
     try:
         if set(record["artifacts"]) != set(NAMES):
             raise ValueError("Artifact list is incomplete")
+        _output_files(manifest_path, project_path, directory, [Path(s["source_path"]) for s in stems])
         for name in NAMES:
             path = directory / name
             digest = _hash_file(path)
@@ -297,11 +319,17 @@ def verify_preview(project_dir, render_id):
             checks[name]["reason"] = f"Verification could not finish: {exc}"
 
     try:
+        _directory(renders)
+        _directory(directory)
+        _output_files(manifest_path, project_path, directory, [Path(s["source_path"]) for s in stems])
         if _hash_file(manifest_path) != manifest_hash or _hash_file(project_path) != project_hash:
             raise ValueError("A manifest changed during verification")
         for path, expected in paths.values():
             if _hash_file(path) != expected:
                 raise ValueError(f"{path.name}: file changed during verification")
+        _directory(renders)
+        _directory(directory)
+        _output_files(manifest_path, project_path, directory, [Path(s["source_path"]) for s in stems])
         checks["bindings"] = {"status": "passed"}
     except (OSError, ValueError) as exc:
         checks["bindings"] = {"status": "failed", "reason": str(exc)}
@@ -344,13 +372,21 @@ def report_is_current(project_dir, report):
         _directory(root / "renders")
         _directory(directory)
         binding = report["bindings"]
+        _regular_file(directory / "render.json")
+        _regular_file(root / "project.json")
         if _hash_file(directory / "render.json") != binding["render_manifest_sha256"] or _hash_file(root / "project.json") != binding["project_manifest_sha256"]:
             return False
         project = json.loads((root / "project.json").read_text(encoding="utf-8"))
         stems = project["stems"]
         if {s["id"]: s["sha256"] for s in stems} != binding["sources"] or set(binding["artifacts"]) != set(NAMES):
             return False
-        return (all(_hash_file(Path(s["source_path"])) == s["sha256"] for s in stems) and
-                all(_hash_file(directory / name) == binding["artifacts"][name] for name in NAMES))
+        _output_files(directory / "render.json", root / "project.json", directory, [Path(s["source_path"]) for s in stems])
+        if not (all(_hash_file(Path(s["source_path"])) == s["sha256"] for s in stems) and
+                all(_hash_file(directory / name) == binding["artifacts"][name] for name in NAMES)):
+            return False
+        _directory(root / "renders")
+        _directory(directory)
+        _output_files(directory / "render.json", root / "project.json", directory, [Path(s["source_path"]) for s in stems])
+        return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
