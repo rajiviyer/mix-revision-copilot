@@ -74,6 +74,22 @@ class ProjectImportTests(unittest.TestCase):
                 self.create([path])
             self.assertFalse(self.dest.exists())
 
+    def test_odd_length_final_data_without_padding_imports(self):
+        source = self.wav("odd.wav", width=3, frames=21)
+        original = source.read_bytes()
+        self.assertEqual(len(original) % 2, 1)
+        result = self.create([source])
+        self.assertEqual(result["stems"][0]["frame_count"], 21)
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_odd_length_final_data_with_padding_imports(self):
+        source = self.wav("padded.wav", width=3, frames=21)
+        data = bytearray(source.read_bytes())
+        data.append(0)
+        struct.pack_into("<I", data, 4, len(data) - 8)
+        source.write_bytes(data)
+        self.assertEqual(self.create([source])["stems"][0]["frame_count"], 21)
+
     def test_existing_destination_is_untouched(self):
         source = self.wav("source.wav")
         self.dest.mkdir()
@@ -116,8 +132,22 @@ class ProjectImportTests(unittest.TestCase):
         with patch("mix_revision.project._publish_manifest", side_effect=OSError("publish failed")):
             with self.assertRaisesRegex(ImportErrorDetail, "publish failed"):
                 self.create([source])
+        self.assertFalse(self.dest.exists())
+        self.create([source])
+        self.assertTrue((self.dest / "project.json").is_file())
+
+    def test_failed_publish_preserves_unrelated_files_in_project_directory(self):
+        source = self.wav("source.wav")
+
+        def fail_with_other_file(_temporary, target):
+            (target.parent / "other.txt").write_text("keep", encoding="utf-8")
+            raise OSError("publish failed")
+
+        with patch("mix_revision.project._publish_manifest", side_effect=fail_with_other_file):
+            with self.assertRaisesRegex(ImportErrorDetail, "publish failed"):
+                self.create([source])
+        self.assertEqual((self.dest / "other.txt").read_text(encoding="utf-8"), "keep")
         self.assertFalse((self.dest / "project.json").exists())
-        self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_publish_does_not_overwrite_existing_manifest(self):
         from mix_revision.project import _publish_manifest

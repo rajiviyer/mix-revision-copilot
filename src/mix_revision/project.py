@@ -70,7 +70,9 @@ def _inspect_wav(path: Path) -> dict:
                 raise ImportErrorDetail(f"{path.name}: incomplete WAV chunk header.")
             chunk_id, length = struct.unpack("<4sI", chunk)
             end = source.tell() + length
-            padded_end = end + (length & 1)
+            # Some valid WAV exports omit the padding byte on the final chunk.
+            # Interior odd-sized chunks still need padding to locate the next one.
+            padded_end = end if end == size else end + (length & 1)
             if padded_end > size:
                 raise ImportErrorDetail(f"{path.name}: truncated WAV chunk.")
             if chunk_id == b"fmt ":
@@ -141,15 +143,24 @@ def create_project(destination: str | Path, stems: list[str | Path], *,
         # Publish only a complete manifest, without replacing an existing path.
         temporary = dest / f".project-{uuid.uuid4().hex}.tmp"
         try:
-            with temporary.open("x", encoding="utf-8", newline="\n") as output:
-                # Escaping preserves POSIX surrogate-escaped filenames in UTF-8 JSON.
-                json.dump(manifest, output, ensure_ascii=True, indent=2)
-                output.write("\n")
-                output.flush()
-                os.fsync(output.fileno())
-            _publish_manifest(temporary, dest / "project.json")
-        finally:
-            temporary.unlink(missing_ok=True)
+            try:
+                with temporary.open("x", encoding="utf-8", newline="\n") as output:
+                    # Escaping preserves POSIX surrogate-escaped filenames in UTF-8 JSON.
+                    json.dump(manifest, output, ensure_ascii=True, indent=2)
+                    output.write("\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                _publish_manifest(temporary, dest / "project.json")
+            finally:
+                temporary.unlink(missing_ok=True)
+        except BaseException:
+            # Only remove the directory we created, and only if it is empty.
+            # Never remove other files that may have appeared concurrently.
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+            raise
         return manifest
     except ImportErrorDetail:
         raise
