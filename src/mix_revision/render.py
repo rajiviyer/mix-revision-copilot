@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import uuid
 
@@ -107,7 +108,8 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
         project_file = root / "project.json"
         project_hash = _hash_file(project_file)
         project = json.loads(project_file.read_text(encoding="utf-8"))
-        if not isinstance(project, dict) or project.get("schema_version") != 1 or project.get("alignment_confirmed") is not True:
+        if (not isinstance(project, dict) or type(project.get("schema_version")) is not int
+                or project["schema_version"] != 1 or project.get("alignment_confirmed") is not True):
             raise RenderError("PROJECT_INVALID", "The project manifest is invalid; reimport the stems.")
         if not isinstance(project.get("project_id"), str) or not isinstance(project.get("revision_id"), str):
             raise RenderError("PROJECT_INVALID", "Project identifiers are missing; reimport the stems.")
@@ -160,9 +162,16 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
         mix_header = _wave_header(rate, 2, 32, frames)
         evidence_header = _wave_header(rate, evidence_channels, 64, frames)
         renders = root / "renders"
-        if renders.is_symlink():
-            raise RenderError("OUTPUT_INVALID", "The renders directory cannot be a symbolic link.")
-        renders.mkdir(exist_ok=True)
+        try:
+            renders.mkdir()
+        except FileExistsError:
+            pass
+        # lstat detects symlinks without following them; on Windows the reparse
+        # attribute also catches junctions and other redirecting reparse points.
+        render_stat = renders.lstat()
+        reparse = getattr(render_stat, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if reparse or not stat.S_ISDIR(render_stat.st_mode):
+            raise RenderError("OUTPUT_INVALID", "The renders location must be a regular directory, not a link or junction.")
         render_id = str(uuid.uuid4())
         staging = renders / ("." + render_id + ".partial")
         staging.mkdir()

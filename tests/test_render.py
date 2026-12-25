@@ -1,8 +1,10 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,6 +104,47 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(error.exception.code, code)
         self.assertFalse((self.project_dir / "renders").exists())
 
+    def test_boolean_and_float_schema_versions_are_rejected(self):
+        self.project(self.stem("s.wav", [4096] * 18))
+        for version in (True, 1.0):
+            with self.subTest(version=version):
+                self.manifest["schema_version"] = version
+                (self.project_dir / "project.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+                with self.assertRaises(RenderError) as error:
+                    self.render()
+                self.assertEqual(error.exception.code, "PROJECT_INVALID")
+                self.assertFalse((self.project_dir / "renders").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions are only available on Windows")
+    def test_windows_junction_for_renders_is_rejected(self):
+        self.project(self.stem("s.wav", [4096] * 18))
+        outside = self.root / "outside"
+        outside.mkdir()
+        junction = self.project_dir / "renders"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+                                capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            self.skipTest(f"Cannot create a junction on this filesystem: {result.stderr.strip()}")
+        try:
+            with self.assertRaises(RenderError) as error:
+                self.render()
+            self.assertEqual(error.exception.code, "OUTPUT_INVALID")
+            self.assertEqual(list(outside.iterdir()), [])
+        finally:
+            # Remove only the junction itself, never its target or contents.
+            os.rmdir(junction)
+
+    @unittest.skipIf(os.name == "nt", "Windows junctions have a separate test")
+    def test_symlink_for_renders_is_rejected(self):
+        self.project(self.stem("s.wav", [4096] * 18))
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.project_dir / "renders").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(RenderError) as error:
+            self.render()
+        self.assertEqual(error.exception.code, "OUTPUT_INVALID")
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_protected_overlap_and_adjacent_allowed(self):
         self.project(self.stem("s.wav", [4096] * 30))
         self.manifest["protected_regions"] = [{"stem_id": None, "start_frame": 15, "end_frame": 20}]
@@ -167,7 +210,7 @@ class RenderTests(unittest.TestCase):
         def changing_hash(path):
             nonlocal calls
             result = real_hash(path)
-            if Path(path) == source:
+            if Path(path).resolve() == source.resolve():
                 calls += 1
                 if calls == 2:
                     return "different"
@@ -192,7 +235,7 @@ class RenderTests(unittest.TestCase):
         def changing_project_hash(path):
             nonlocal calls
             result = real_hash(path)
-            if Path(path) == self.project_dir / "project.json":
+            if Path(path).resolve() == (self.project_dir / "project.json").resolve():
                 calls += 1
                 if calls == 2:
                     return "different"
