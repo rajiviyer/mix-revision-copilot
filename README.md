@@ -9,16 +9,9 @@ A standalone assistant for producers and mixing engineers to make and inspect bo
 
 The first workflow will import aligned producer-supplied stems, apply a requested regional gain change, render a preview, verify its constraints, and compare before and after. The approved design guides each independently reviewed implementation task.
 
-## Import a project
+## Development status
 
-With Python 3.10 or later, run from the repository root in PowerShell:
-
-```powershell
-$env:PYTHONPATH = 'src'
-python -m mix_revision.cli --confirm-aligned --no-protected-regions path\to\new-project path\to\stem1.wav path\to\stem2.wav
-```
-
-The project directory must not already exist. Confirm the stems genuinely share frame-zero alignment; the importer can check sample rates and frame counts but cannot infer alignment. This first increment supports only projects explicitly confirmed to have no protected regions. It references the selected files in place and records hashes; keep the sources available and unchanged. Run tests with `python -m unittest discover -s tests -v`.
+The import capability is intended to be called by the application UI. It references source files in place and records hashes; users must confirm that stems share frame-zero alignment. This increment supports only projects explicitly confirmed to have no protected regions. Run its tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
 
 ## Planned tool examples
 

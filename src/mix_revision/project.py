@@ -111,7 +111,8 @@ def create_project(destination: str | Path, stems: list[str | Path], *,
         temporary = dest / f".project-{uuid.uuid4().hex}.tmp"
         try:
             with temporary.open("x", encoding="utf-8", newline="\n") as output:
-                json.dump(manifest, output, ensure_ascii=False, indent=2)
+                # Escaping preserves POSIX surrogate-escaped filenames in UTF-8 JSON.
+                json.dump(manifest, output, ensure_ascii=True, indent=2)
                 output.write("\n")
                 output.flush()
                 os.fsync(output.fileno())

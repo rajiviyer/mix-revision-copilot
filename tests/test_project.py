@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -80,6 +81,21 @@ class ProjectImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportErrorDetail, "already exists"):
             self.create([source])
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+
+    @unittest.skipIf(os.name == "nt", "POSIX byte filenames are unavailable on Windows")
+    def test_non_utf8_filename_round_trips_through_manifest(self):
+        source_bytes = os.fsencode(self.root) + b"/stem-\xff.wav"
+        with open(source_bytes, "wb") as raw:
+            with wave.open(raw, "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(48000)
+                output.writeframes(b"\0\0" * 20)
+        source = Path(os.fsdecode(source_bytes))
+        result = self.create([source])
+        saved = json.loads((self.dest / "project.json").read_text(encoding="utf-8"))
+        self.assertEqual(os.fsencode(saved["stems"][0]["source_path"]), source_bytes)
+        self.assertEqual(saved, result)
 
     def test_source_change_is_detected(self):
         source = self.wav("source.wav")

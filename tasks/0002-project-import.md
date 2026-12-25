@@ -8,7 +8,7 @@ Create a standalone local project manifest from explicitly aligned, user-selecte
 
 ## Scope and acceptance
 
-- Provide a minimal Python project and command-line entry point for creating a project, with no Media Agent dependency.
+- Provide a minimal Python project and reusable import capability for the future application UI, with no Media Agent dependency.
 - Accept RIFF/WAVE format-tag 1, mono or stereo, 16- or 24-bit integer PCM only. Validate complete, well-formed files, matching sample rates and frame counts, and explicit confirmation of shared frame-zero alignment.
 - Record stable project, revision and stem IDs, resolved source paths, format metadata and SHA-256 hashes. Record explicitly whether protected regions exist; this task supports an explicit empty set, with region editing deferred to a later task.
 - Reference original files in place; never overwrite them. Detect a source that changes during import and fail without creating a valid project. Reject invalid files with actionable errors.
@@ -21,4 +21,4 @@ Rendering, agent calls, UI, playback and Media Agent integration. Protected-regi
 
 ## Verification
 
-Run `python -m unittest discover -s tests -v` and exercise the CLI help. Independent Cursor/Grok review is required before merge.
+Run `python -m unittest discover -s tests -v`. Independent Cursor/Grok review is required before merge.
