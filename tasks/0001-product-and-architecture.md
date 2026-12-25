@@ -2,6 +2,8 @@
 
 Status: proposed for independent review. Branch: `task/0001-product-architecture`.
 
+Review response: clarified the exact gain envelope and rounding, a consistent sample-check rule, PCM decoding and mix/output precision, reference-peak rejection, application-owned frame conversion and user confirmation, complete failed-verification reports, referenced originals, and automatic verification after each render. These changes are awaiting independent re-review.
+
 ## Outcome
 
 Agree on the product contract, boundaries, safety invariants, tool interfaces, and implementation sequence before writing application code.
