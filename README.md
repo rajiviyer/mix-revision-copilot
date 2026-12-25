@@ -1,6 +1,6 @@
 # Mix Revision Copilot
 
-A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. The initial project import capability is under review; rendering, verification, agent orchestration and the UI are not implemented yet.
+A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. Project import is implemented and regional gain rendering is under review; verification, agent orchestration and the UI are not implemented yet.
 
 - [Product contract](docs/product-contract.md)
 - [Architecture and tool contracts](docs/architecture.md)
@@ -11,7 +11,7 @@ The first workflow will import aligned producer-supplied stems, apply a requeste
 
 ## Development status
 
-The import capability is intended to be called by the application UI. It references source files in place and records hashes; users must confirm that stems share frame-zero alignment. This increment supports only projects explicitly confirmed to have no protected regions. Project publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run its tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
+The import and regional gain rendering capabilities are intended to be called by the application UI. Imported sources stay in place; users must confirm that stems share frame-zero alignment. Import currently supports only projects explicitly confirmed to have no protected regions; the renderer also rejects edits intersecting protected intervals in the project manifest. Renders remain unverified until the independent verifier is implemented. Publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
 
 ## Planned tool examples
 
