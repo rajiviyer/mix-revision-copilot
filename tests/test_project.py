@@ -30,6 +30,18 @@ class ProjectImportTests(unittest.TestCase):
             output.writeframes(bytes(channels * width * frames))
         return path
 
+    def odd_wav(self, name, *, padded):
+        path = self.root / name
+        pcm = bytes(21 * 3)
+        fmt = struct.pack("<HHIIHH", 1, 1, 48000, 48000 * 3, 3, 24)
+        chunks = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+        chunks += b"data" + struct.pack("<I", len(pcm)) + pcm
+        if padded:
+            chunks += b"\x00"
+        body = b"WAVE" + chunks
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+        return path
+
     def create(self, stems, **kwargs):
         return create_project(self.dest, stems, alignment_confirmed=kwargs.get("aligned", True),
                               no_protected_regions=kwargs.get("no_protected", True))
@@ -75,7 +87,7 @@ class ProjectImportTests(unittest.TestCase):
             self.assertFalse(self.dest.exists())
 
     def test_odd_length_final_data_without_padding_imports(self):
-        source = self.wav("odd.wav", width=3, frames=21)
+        source = self.odd_wav("odd.wav", padded=False)
         original = source.read_bytes()
         self.assertEqual(len(original) % 2, 1)
         result = self.create([source])
@@ -83,11 +95,7 @@ class ProjectImportTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), original)
 
     def test_odd_length_final_data_with_padding_imports(self):
-        source = self.wav("padded.wav", width=3, frames=21)
-        data = bytearray(source.read_bytes())
-        data.append(0)
-        struct.pack_into("<I", data, 4, len(data) - 8)
-        source.write_bytes(data)
+        source = self.odd_wav("padded.wav", padded=True)
         self.assertEqual(self.create([source])["stems"][0]["frame_count"], 21)
 
     def test_existing_destination_is_untouched(self):
