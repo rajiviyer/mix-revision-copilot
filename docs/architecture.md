@@ -57,6 +57,8 @@ Display a chronological trace with arguments, results, errors and verification e
 
 For natural-language gain requests, the agent inspects the project, asks about unclear stems or time ranges, and prepares a proposal with `propose_gain_edit`. The host validates the proposal against the current project and populates editable fields. A proposal is not consent; the existing exact confirmation and verification gates still apply. The agent cannot listen to the audio or identify unmarked song sections.
 
+If a model or tool-call limit stops a run after a valid proposal, the host can show that proposal for review while also reporting the limit. If a later proposal fails or cannot run, discard the earlier proposal and explain why; it may no longer reflect the latest request. Neither case authorizes rendering.
+
 ## Testing strategy
 
 Use generated non-musical deterministic impulse, constant and silence fixtures; test frame rounding, boundaries, overlapping and adjacent protection, short regions, channel handling, hashes, peaks, malformed media, failures and interrupted writes. Compare outputs and independent verification to analytical expectations, including a deliberately corrupted preview. Test the full history in a fake LLM adapter across multiple calls, schema errors, trace and log export, and A/B cursor behavior. Exercise a real provider only with explicit credentials and disclosure. Do not include third-party music in fixtures or demonstrations without authorization.

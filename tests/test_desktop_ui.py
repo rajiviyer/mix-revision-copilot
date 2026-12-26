@@ -325,6 +325,52 @@ class DesktopUITests(unittest.TestCase):
         self.assertEqual(self.app.edit_gain.get(), "-9")
         self.assertFalse((folder / "renders").exists())
 
+    def test_partial_proposal_is_reviewable_and_error_is_visible(self):
+        folder = self.root / "partial"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        from mix_revision.tools import ProjectTools
+        proposal = ProjectTools(folder).invoke("propose_gain_edit", json.dumps({
+            "project_id": project["project_id"], "stem_id": project["stems"][0]["id"],
+            "start_seconds": "0.002", "end_seconds": "0.015", "gain_db": -2}))["data"]
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", FakeAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            with patch.object(Session, "run", return_value={"ok": False, "proposal": proposal,
+                              "error": {"message": "The model call limit was reached.", "remedy": "Try again."}}):
+                self.app._ask()
+                self.wait_for(lambda: not self.app.busy and "call limit" in self.app.status.get())
+        self.assertEqual(self.app.edit_end.get(), "0.015")
+        self.assertIn("proposal is available", self.app.status.get())
+        self.assertFalse((folder / "renders").exists())
+
+    def test_missing_project_does_not_stop_desktop_updates(self):
+        folder = self.root / "missing"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", FakeAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            # A nonempty proposal reaches the project check before its fields are read.
+            with patch.object(Session, "run", return_value={"ok": True, "proposal": {"edit": {}}}), \
+                 patch("mix_revision.desktop.ProjectTools", side_effect=FileNotFoundError("gone")):
+                self.app._ask()
+                self.wait_for(lambda: not self.app.busy and "project is unavailable" in self.app.status.get())
+                observed = []
+                self.app.after(150, lambda: observed.append(True))
+                self.wait_for(lambda: bool(observed))
+        self.assertEqual(self.errors, [])
+
+    def test_render_completion_does_not_claim_unapplied_proposal(self):
+        self.app._run_done({"ok": True, "proposal": {"edit": {}}}, refresh=False)
+        self.assertNotIn("Proposal ready", self.app.status.get())
+        self.app._run_done({"ok": True, "proposal_discarded": True}, refresh=False)
+        self.assertIn("earlier one was discarded", self.app.status.get())
+
 
 if __name__ == "__main__":
     unittest.main()

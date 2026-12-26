@@ -205,6 +205,7 @@ class Session:
             self._recover_pending()
             tool_count = 0
             proposal = None
+            proposal_discarded = False
             for _ in range(self.max_model_calls):
                 history = self._history()
                 if len(_json(history).encode("utf-8")) > self.max_history_bytes:
@@ -247,6 +248,8 @@ class Session:
                     result = {"schema_version": 1, "ok": True, "status": "completed"}
                     if proposal is not None:
                         result["proposal"] = proposal
+                    elif proposal_discarded:
+                        result["proposal_discarded"] = True
                     return result
                 hit_limit = False
                 for call in calls:
@@ -259,15 +262,25 @@ class Session:
                             self._append("automatic_verification_" + stage, {"parent_call_id": call["call_id"], "data": data})
                         result = self.tools.invoke(call["name"], call["arguments"], automatic_trace=trace)
                     if call["name"] == "propose_gain_edit":
-                        proposal = result.get("data") if result.get("ok") else None
+                        if result.get("ok"):
+                            proposal, proposal_discarded = result["data"], False
+                        else:
+                            proposal_discarded = proposal_discarded or proposal is not None
+                            proposal = None
                     self._result(call["call_id"], result)
                 if hit_limit:
-                    return self._stop("STEP_LIMIT", "The tool call limit was reached.", "Continue in a new run if needed.")
-            return self._stop("STEP_LIMIT", "The model call limit was reached.", "Continue in a new run if needed.")
+                    return self._stop("STEP_LIMIT", "The tool call limit was reached.", "Continue in a new run if needed.",
+                                      proposal=proposal, proposal_discarded=proposal_discarded)
+            return self._stop("STEP_LIMIT", "The model call limit was reached.", "Continue in a new run if needed.",
+                              proposal=proposal, proposal_discarded=proposal_discarded)
         finally:
             self._lock.release()
 
-    def _stop(self, code, message, remedy):
+    def _stop(self, code, message, remedy, *, proposal=None, proposal_discarded=False):
         result = error(code, message, remedy)
+        if proposal is not None:
+            result["proposal"] = proposal
+        elif proposal_discarded:
+            result["proposal_discarded"] = True
         self._append("error", result)
         return result

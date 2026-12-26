@@ -528,7 +528,9 @@ class MixRevisionApp(tk.Tk):
             self.session.user_message(prompt + context)
             return self.session.run()
         def done(result):
-            if result.get("ok") and result.get("proposal"):
+            proposal_applied = False
+            refresh = True
+            if result.get("proposal"):
                 try:
                     if self.project_dir != root or self.project != project or ProjectTools(root)._project()[0] != project:
                         raise ValueError("Project changed. Reopen it and request a new proposal.")
@@ -544,19 +546,28 @@ class MixRevisionApp(tk.Tk):
                     self.edit_stem_combo.current(index)
                     self.edit_start.set(proposal["start_seconds"]); self.edit_end.set(proposal["end_seconds"])
                     self.edit_gain.set(str(edit["gain_db"]))
+                    proposal_applied = True
+                except OSError:
+                    result = {"ok": False, "error": {"message": "The project is unavailable.", "remedy": "Reopen the project and request the edit again."}}
+                    refresh = False
                 except (ValueError, KeyError, TypeError, StopIteration) as exc:
                     result = {"ok": False, "error": {"message": str(exc), "remedy": ""}}
-            self._run_done(result)
+            self._run_done(result, proposal_applied=proposal_applied, refresh=refresh)
         self._work("Asking the model…", run, done)
 
-    def _run_done(self, result):
+    def _run_done(self, result, *, proposal_applied=False, refresh=True):
         self._render_generation = None
         if not result.get("ok"):
-            self.status.set(result["error"]["message"] + " " + result["error"]["remedy"])
+            extra = " A proposal is available to review." if proposal_applied else ""
+            if result.get("proposal_discarded"):
+                extra = " A later proposal failed; check the trace and try again."
+            self.status.set(result["error"]["message"] + " " + result["error"]["remedy"] + extra)
+        elif result.get("proposal_discarded"):
+            self.status.set("A later proposal failed, so the earlier one was discarded. Check the trace and try again.")
         else:
-            self.status.set("Proposal ready. Check the settings and select Review & render." if result.get("proposal")
+            self.status.set("Proposal ready. Check the settings and select Review & render." if proposal_applied
                             else "Model response complete. Read the trace for any questions or results.")
-        self._refresh_renders()
+        if refresh: self._refresh_renders()
 
     def _refresh_renders(self):
         if not self.project_dir: return
