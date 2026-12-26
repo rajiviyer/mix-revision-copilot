@@ -57,6 +57,33 @@ def _parameter_digest(project_id: str, revision: str, stem_id: str,
     return hashlib.sha256(raw).hexdigest()
 
 
+def _eq_parameter_digest(project_id, revision, stem_id, start, end, gain, frequency):
+    fields = ["mix-revision-eq-v1", *(s.encode("utf-8").hex() for s in (project_id, revision, stem_id)),
+              str(start), str(end), struct.pack(">d", 0.0 if gain == 0 else gain).hex(),
+              struct.pack(">d", frequency).hex()]
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _eq_coefficients(rate, frequency, gain):
+    """RBJ peaking EQ, Q=1, normalised to a0=1."""
+    amplitude = 10.0 ** (gain / 40.0)
+    omega = 2.0 * math.pi * frequency / rate
+    alpha, cosine = math.sin(omega) / 2.0, math.cos(omega)
+    a0 = 1.0 + alpha / amplitude
+    return ((1.0 + alpha * amplitude) / a0, (-2.0 * cosine) / a0,
+            (1.0 - alpha * amplitude) / a0, (-2.0 * cosine) / a0,
+            (1.0 - alpha / amplitude) / a0)
+
+
+def render_eq_preview(project_dir, *, project_revision, stem_id, start_frame, end_frame,
+                      gain_db, frequency_hz, expected_project_manifest_sha256=None):
+    if frequency_hz is None:
+        raise RenderError("INVALID_FREQUENCY", "Choose a valid EQ frequency.")
+    return render_gain_preview(project_dir, project_revision=project_revision, stem_id=stem_id,
+        start_frame=start_frame, end_frame=end_frame, gain_db=gain_db,
+        expected_project_manifest_sha256=expected_project_manifest_sha256, _eq_frequency_hz=frequency_hz)
+
+
 def _data_offset(source) -> int:
     source.seek(12)
     while True:
@@ -100,7 +127,7 @@ def _require_source_hash(path: Path, expected: str) -> None:
 
 def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_id: str,
                         start_frame: int, end_frame: int, gain_db: float,
-                        expected_project_manifest_sha256: str | None = None) -> dict:
+                        expected_project_manifest_sha256: str | None = None, _eq_frequency_hz=None) -> dict:
     """Render an already-confirmed edit; a returned render is always unverified."""
     staging = None
     created = []
@@ -143,6 +170,17 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
             source_paths.append(path)
             format_info.append(info)
         rate, frames = format_info[0]["sample_rate"], format_info[0]["frame_count"]
+        is_eq = _eq_frequency_hz is not None
+        if is_eq:
+            if (isinstance(_eq_frequency_hz, bool) or not isinstance(_eq_frequency_hz, (int, float)) or
+                    not math.isfinite(_eq_frequency_hz) or not 20 <= _eq_frequency_hz <= min(20000, rate * 0.49)):
+                raise RenderError("INVALID_FREQUENCY", "Choose a frequency from 20 Hz to 49% of the sample rate (maximum 20 kHz).")
+            if not -12 <= gain <= 12:
+                raise RenderError("INVALID_GAIN", "Choose an EQ gain between -12 and 12 dB.")
+            frequency = float(_eq_frequency_hz)
+            coefficients = _eq_coefficients(rate, frequency, gain)
+            # Independent state per source channel; state is reset at the edit start.
+            eq_state = [[0.0, 0.0, 0.0, 0.0] for _ in range(2)]
         if any((info["sample_rate"], info["frame_count"]) != (rate, frames) for info in format_info):
             raise RenderError("PROJECT_INVALID", "Stems are not aligned; reimport compatible sources.")
         ramp = max(1, (rate * 5 + 500) // 1000)
@@ -158,7 +196,7 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
                 raise RenderError("PROJECT_INVALID", "A protected region is invalid; inspect the project.")
             if region["stem_id"] in (None, stem_id) and start_frame < region["end_frame"] and region["start_frame"] < end_frame:
                 raise RenderError("PROTECTED_OVERLAP", "Choose an edit that does not intersect a protected region.")
-        multiplier = _gain_multiplier(gain)
+        multiplier = 1.0 if is_eq else _gain_multiplier(gain)
         selected = ids.index(stem_id)
         evidence_channels = format_info[selected]["channels"]
         # Check sizes before creating output paths.
@@ -216,6 +254,16 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
                         left = values[local * channels]
                         right = values[local * channels + 1] if channels == 2 else left
                         edited_left, edited_right = (left * factor, right * factor) if index == selected else (left, right)
+                        if is_eq and index == selected and start_frame <= frame < end_frame and gain != 0:
+                            changed = []
+                            for channel, sample in enumerate((left, right) if channels == 2 else (left,)):
+                                x1, x2, y1, y2 = eq_state[channel]
+                                b0, b1, b2, a1, a2 = coefficients
+                                filtered = b0 * sample + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+                                eq_state[channel] = [sample, x1, filtered, y1]
+                                changed.append(sample + (filtered - sample) * weight)
+                            edited_left = changed[0]
+                            edited_right = changed[1] if channels == 2 else changed[0]
                         ref_left += left
                         ref_right += right
                         out_left += edited_left
@@ -247,13 +295,19 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
             _require_source_hash(path, stem["sha256"])
         if _hash_file(project_file) != project_hash:
             raise RenderError("STALE_PROJECT", "The project changed during rendering; inspect it and confirm again.")
+        edit = {"stem_id": stem_id, "start_frame": start_frame, "end_frame": end_frame, "gain_db": gain}
+        if is_eq:
+            edit.update({"type": "eq", "frequency_hz": frequency})
+        version = "mix-revision-eq-v1" if is_eq else "mix-revision-edit-v1"
+        digest = (_eq_parameter_digest(project["project_id"], project_revision, stem_id, start_frame, end_frame, gain, frequency)
+                  if is_eq else _parameter_digest(project["project_id"], project_revision, stem_id, start_frame, end_frame, gain))
+        envelope = ({"version": 1, "ramp_frames": ramp, "filter": "peaking-eq-v1", "q": 1.0}
+                    if is_eq else {"version": 1, "ramp_frames": ramp, "multiplier": multiplier})
         record = {"schema_version": 1, "render_id": render_id, "status": "unverified",
                   "project_id": project["project_id"], "project_revision": project_revision,
                   "project_manifest_sha256": project_hash, "project_snapshot": project,
-                  "edit": {"stem_id": stem_id, "start_frame": start_frame, "end_frame": end_frame, "gain_db": gain},
-                  "parameter_serialization": "mix-revision-edit-v1",
-                  "parameter_sha256": _parameter_digest(project["project_id"], project_revision, stem_id, start_frame, end_frame, gain),
-                  "envelope": {"version": 1, "ramp_frames": ramp, "multiplier": multiplier},
+                  "edit": edit, "parameter_serialization": version,
+                  "parameter_sha256": digest, "envelope": envelope,
                   "sources": [{"stem_id": s["id"], "sha256": s["sha256"]} for s in stems],
                   "artifacts": {name: {"sha256": _hash_file(staging / name)} for name in names},
                   "sample_peaks": {"reference": reference_peak, "preview": preview_peak}}

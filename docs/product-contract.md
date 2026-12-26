@@ -32,7 +32,7 @@ A producer or mixing engineer imports stems they are authorized to use, asks for
 
 ## Boundaries
 
-Initial delivery excludes DAW integration, arbitrary effects, mastering, stem separation, resampling, source generation, automatic creative decisions, cloud media storage, collaboration, and Media Agent integration. A later integration can reuse documented capability interfaces without coupling this project to Media Agent.
+Initial delivery excludes DAW integration, arbitrary effects, mastering, stem separation, resampling, source generation, automatic creative decisions, cloud media storage, collaboration, and Media Agent integration. A single bounded regional EQ band is an explicit extension to the original gain-only workflow; it follows the verification and preservation requirements above. A later integration can reuse documented capability interfaces without coupling this project to Media Agent.
 
 ## Product decisions to review
 

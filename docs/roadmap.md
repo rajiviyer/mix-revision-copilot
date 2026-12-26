@@ -10,7 +10,9 @@ Each reviewable change gets one task file, its own branch from the reviewed base
 | 0004 | Independent verifier, immutable artifact binding and adversarial fixture tests | 0003 |
 | 0005 | LLM adapter, full-history orchestration and three validated tools with error handling | 0004 |
 | 0006 | Standalone UI: import, protection, request, trace, verification and synchronized A/B | 0005 |
-| 0007 | Versioned log export, documentation and end-to-end reliability checks | 0006 |
+| 0006a | Regional EQ capability with independent verification | 0006 |
+| 0006b | Redesigned waveform workspace for gain and EQ | 0006a |
+| 0007 | Versioned log export, documentation and end-to-end reliability checks | 0006b |
 | 0008 | Demonstration and release readiness: reproducible script, authorized stems, YouTube recording and link | 0007 |
 
 Later task files are created with their corresponding changes; this table is a plan, not a claim that tasks or PRs already exist. Adjust boundaries after review without dropping the one-task/branch/PR rule. The YouTube demo must show import, the request, multiple model calls and tool trace, preview verification, synchronized A/B, log export, and rejection of an overlapping protected-region edit. Use producer-supplied media with permission or a licensed recording suitable for public posting; never upload stems, logs or credentials without permission. Publishing requires a configured YouTube account and appropriate access. A link and any publishing limitation belong in the final README when the demo exists.
