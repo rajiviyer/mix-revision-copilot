@@ -18,7 +18,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 ```
 
-Open `.venv\Scripts\mix-revision-copilot.exe` to start the desktop application. An OpenAI API key, access to the selected model, and a working audio output device are needed for the complete workflow. No API key or real-provider request is required for the automated tests.
+Open `.venv\Scripts\mix-revision-copilot.exe` to start the desktop application. An OpenAI API key, access to the selected model, and a working audio output device are needed for the complete workflow. Existing renders can be verified locally and compared without a model connection. No API key or real-provider request is required for the automated tests.
 
 1. Select aligned 16-bit or 24-bit PCM WAV stems and a new project location. Add protected regions or explicitly confirm that there are none, and confirm frame-zero alignment.
 2. Connect a model after reviewing the provider disclosure. Choose the stem, start and end times, and gain; review the resolved frames and confirm the exact edit.
@@ -30,7 +30,7 @@ To change an existing project's protection, use **Edit open project's protection
 
 Imported sources stay in place; users confirm that stems share frame-zero alignment. The renderer rejects edits intersecting protected intervals. The orchestrator verifies each successful render and retains a report or a retryable unverified render. The comparison player rechecks report bindings and loads verified copies rather than relying on model prose. Publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run tests with `python -m unittest discover -s tests -v`.
 
-The replaceable adapter includes an OpenAI Responses implementation. The application requests consent before sending conversation text, filenames and tool arguments/results to the provider. Audio stays local. The API key is kept in memory, not saved by the adapter; do not enter credentials in the conversation. Conversation and trace records are stored locally in the project's `conversations` directory and can contain sensitive user text and filenames. Full user-facing log export and deletion controls are planned for later tasks. The adapter follows the [OpenAI function calling guide](https://developers.openai.com/api/docs/guides/function-calling) and does not silently truncate history.
+The replaceable adapter includes an OpenAI Responses implementation. The application requests consent before sending conversation text, filenames and tool arguments/results to the provider. Audio stays local. The API key is kept in memory, not saved by the adapter; do not enter credentials in the conversation. Conversation and trace records are stored locally in the project's `conversations` directory; offline verification traces are stored separately in `local-verifications`. They can contain sensitive user text and filenames. Full user-facing log export and deletion controls are planned for later tasks. The adapter follows the [OpenAI function calling guide](https://developers.openai.com/api/docs/guides/function-calling) and does not silently truncate history.
 
 ## Tool examples
 

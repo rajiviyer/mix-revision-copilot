@@ -38,7 +38,7 @@ class Session:
     """One locally persisted conversation. The host is responsible for the user interface."""
 
     def __init__(self, project_dir, adapter, *, session_id=None, max_model_calls=8, max_tool_calls=16,
-                 max_history_bytes=4_000_000, event_observer=None):
+                 max_history_bytes=4_000_000, event_observer=None, local_only=False):
         self.tools = ProjectTools(project_dir)
         self.adapter = adapter
         if (not isinstance(getattr(adapter, "provider", None), str) or not adapter.provider or
@@ -51,7 +51,7 @@ class Session:
         self._consent = False
         self._lock = threading.Lock()
         self._event_observer = event_observer
-        folder = self.tools.root / "conversations"
+        folder = self.tools.root / ("local-verifications" if local_only else "conversations")
         folder.mkdir(exist_ok=True)
         _directory(folder)
         create = session_id is None

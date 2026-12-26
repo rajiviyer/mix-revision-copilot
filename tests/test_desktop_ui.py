@@ -1,14 +1,20 @@
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mix_revision.orchestration import Session
+from mix_revision.project import create_project
+from mix_revision.render import render_gain_preview
 try:
     import tkinter as tk
     from mix_revision.desktop import MixRevisionApp
@@ -64,6 +70,124 @@ class DesktopUITests(unittest.TestCase):
             if condition(): return
             time.sleep(0.01)
         self.fail("Desktop operation did not complete")
+
+    def open_project_with_renders(self):
+        folder = self.root / "existing"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        renders = [render_gain_preview(folder, project_revision=project["revision_id"], stem_id=project["stems"][0]["id"],
+                   start_frame=2, end_frame=15, gain_db=gain) for gain in (-20, -10)]
+        self.app._project_ready((folder, project))
+        self.wait_for(lambda: not self.app.busy and len(self.app.render_ids) == 2)
+        self.app.render_var.set(renders[0]["render_id"]); self.app._render_selected()
+        return folder, renders
+
+    def test_local_verification_without_model_connection_is_recorded(self):
+        folder, renders = self.open_project_with_renders()
+        self.assertEqual(self.app.connection_label.get(), "Not connected")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", side_effect=AssertionError("Unexpected provider")), \
+             patch("mix_revision.desktop.messagebox.askyesno", side_effect=AssertionError("Unexpected provider consent")):
+            self.app._verify_selected()
+            self.wait_for(lambda: not self.app.busy and self.app.report is not None)
+        self.assertEqual(self.app.report["render_id"], renders[0]["render_id"])
+        self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        logs = list((folder / "local-verifications").glob("*.sqlite3"))
+        self.assertEqual(len(logs), 1)
+        with closing(sqlite3.connect(str(logs[0]))) as db:
+            self.assertEqual(dict(db.execute("SELECT key, value FROM metadata"))["provider"], "local")
+            kinds = [row[0] for row in db.execute("SELECT kind FROM events ORDER BY sequence")]
+        self.assertEqual(kinds[-2:], ["user_tool_call", "user_tool_result"])
+        self.assertFalse((folder / "conversations").exists())
+        self.assertEqual(self.errors, [])
+
+    def test_busy_compare_actions_leave_playback_and_status_unchanged(self):
+        _, renders = self.open_project_with_renders()
+        class Player:
+            def __init__(self): self.pauses = 0
+            def pause(self): self.pauses += 1
+        player = Player()
+        report = {"render_id": renders[0]["render_id"]}
+        self.app.player = player; self.app.report = report
+        self.app.verify_status.set("VERIFIED COPY LOADED")
+        self.app.busy = True
+        with patch("mix_revision.desktop.messagebox.showinfo") as notice:
+            self.app._verify_selected(); self.app._load_comparison()
+        self.app.busy = False
+        self.assertEqual(notice.call_count, 2)
+        self.assertIs(self.app.player, player)
+        self.assertIs(self.app.report, report)
+        self.assertEqual(self.app.verify_status.get(), "VERIFIED COPY LOADED")
+        self.assertEqual(player.pauses, 0)
+        self.app.player = None
+
+    def test_comparison_load_discarded_after_selection_changes(self):
+        from mix_revision.playback import load_verified_pair
+        _, renders = self.open_project_with_renders()
+        self.app._verify_selected()
+        self.wait_for(lambda: not self.app.busy and self.app.report is not None)
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def delayed(*args):
+            started.set()
+            if not release.wait(10): raise RuntimeError("Test load timed out")
+            return load_verified_pair(*args)
+        with patch("mix_revision.desktop.load_verified_pair", side_effect=delayed):
+            self.app._load_comparison()
+            self.assertTrue(started.wait(5))
+            self.app.render_var.set(renders[1]["render_id"]); self.app._render_selected()
+            self.app.render_var.set(renders[0]["render_id"]); self.app._render_selected()
+            release.set()
+            self.wait_for(lambda: not self.app.busy)
+        self.assertIsNone(self.app.player)
+        self.assertIsNone(self.app.report)
+        self.assertIn("UNVERIFIED", self.app.verify_status.get())
+        self.assertNotIn("VERIFIED COPY", self.app.verify_status.get())
+        self.assertEqual(self.errors, [])
+
+    def test_verification_result_does_not_replace_new_selection(self):
+        _, renders = self.open_project_with_renders()
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        original = Session.verify_from_ui
+        def delayed(session, render_id):
+            result = original(session, render_id)
+            started.set()
+            if not release.wait(10): raise RuntimeError("Test verification timed out")
+            return result
+        with patch.object(Session, "verify_from_ui", autospec=True, side_effect=delayed):
+            self.app._verify_selected()
+            self.assertTrue(started.wait(5))
+            self.app.render_var.set(renders[1]["render_id"]); self.app._render_selected()
+            self.app.update()  # Process the old verification event while the operation is still running.
+            release.set()
+            self.wait_for(lambda: not self.app.busy)
+        self.assertEqual(self.app.render_var.get(), renders[1]["render_id"])
+        self.assertIsNone(self.app.report)
+        self.assertIn("UNVERIFIED", self.app.verify_status.get())
+        self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertEqual(self.errors, [])
+
+    def test_automatic_verification_does_not_replace_new_selection(self):
+        _, renders = self.open_project_with_renders()
+        self.app._render_generation = self.app._selection_version
+        self.app.render_var.set(renders[1]["render_id"]); self.app._render_selected()
+        report = {"render_id": renders[0]["render_id"], "status": "passed", "checks": {}}
+        self.app._event({"kind": "automatic_verification_result", "data": {"data": {"ok": True, "data": report}}})
+        self.assertEqual(self.app.render_var.get(), renders[1]["render_id"])
+        self.assertIsNone(self.app.report)
+        self.assertIn("UNVERIFIED", self.app.verify_status.get())
+        self.assertIn("AUTOMATIC VERIFICATION RESULT", self.app.trace.get("1.0", "end"))
+
+    def test_failed_comparison_load_does_not_leave_checking_status(self):
+        _, _ = self.open_project_with_renders()
+        self.app._verify_selected()
+        self.wait_for(lambda: not self.app.busy and self.app.report is not None)
+        with patch("mix_revision.desktop.load_verified_pair", side_effect=ValueError("Cannot load")):
+            self.app._load_comparison()
+            self.wait_for(lambda: not self.app.busy)
+        self.assertIsNone(self.app.player)
+        self.assertIsNone(self.app.report)
+        self.assertIn("Could not load", self.app.verify_status.get())
+        self.assertEqual(len(self.errors), 1)
 
     def test_project_confirmation_trace_verification_and_comparison(self):
         with patch("mix_revision.desktop.filedialog.askopenfilenames", return_value=(str(self.source),)):

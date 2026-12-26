@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .desktop_logic import resolved_edit
-from .llm import OpenAIResponsesAdapter
+from .llm import OpenAIResponsesAdapter, ProviderError
 from .orchestration import Session
 from .playback import AudioPlayer, export_verified_preview, load_verified_pair
 from .project import _inspect_wav, create_project
@@ -23,6 +23,15 @@ FIELD = "#222e3b"
 TEXT = "#e7eef5"
 MUTED = "#9badbd"
 ACCENT = "#70ddbc"
+
+
+class _LocalVerificationAdapter:
+    """Identifies a local audit session; it never makes model requests."""
+    provider = "local"
+    model = "verification-only"
+
+    def complete(self, history, tools):
+        raise ProviderError("LOCAL_ONLY", "This session cannot contact a model.", "Connect a model for conversation.")
 
 
 class MixRevisionApp(tk.Tk):
@@ -45,10 +54,12 @@ class MixRevisionApp(tk.Tk):
         self.player = None
         self.pending_report = None
         self._seeking = False
+        self._selection_version = 0
+        self._render_generation = None
         self._build_style()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close)
-        self.after(100, self._poll)
+        self._poll_id = self.after(100, self._poll)
 
     def _build_style(self):
         style = ttk.Style(self)
@@ -245,15 +256,15 @@ class MixRevisionApp(tk.Tk):
         self.trace.insert("end", f"{title}\n{data}\n\n")
         self.trace.see("end"); self.trace.configure(state="disabled")
 
-    def _work(self, description, function, done):
+    def _work(self, description, function, done, failed=None):
         if self.busy:
             messagebox.showinfo("Please wait", "An operation is already running.", parent=self); return
         self.busy = True; self.status.set(description)
         def worker():
             try:
-                self.messages.put(("done", done, function(), None))
+                self.messages.put(("done", done, function(), None, failed))
             except Exception as exc:
-                self.messages.put(("done", done, None, str(exc)))
+                self.messages.put(("done", done, None, str(exc), failed))
         self.executor.submit(worker)
 
     def _poll(self):
@@ -263,9 +274,10 @@ class MixRevisionApp(tk.Tk):
                 if item[0] == "event":
                     self._event(item[1])
                 elif item[0] == "done":
-                    _, done, result, failure = item
+                    _, done, result, failure, failed = item
                     self.busy = False
                     if failure:
+                        if failed: failed()
                         self.status.set("Something needs attention.")
                         messagebox.showerror("Mix Revision Copilot", failure, parent=self)
                     else:
@@ -280,7 +292,7 @@ class MixRevisionApp(tk.Tk):
             self.position_label.set(f"{self._clock(frame / rate)} / {self._clock(self.player.buffer.frames / rate)}")
             if frame >= self.player.buffer.frames:
                 self._pause()
-        self.after(100, self._poll)
+        self._poll_id = self.after(100, self._poll)
 
     @staticmethod
     def _clock(seconds):
@@ -293,10 +305,9 @@ class MixRevisionApp(tk.Tk):
             return
         self._trace(kind.replace("_", " ").upper(), data)
         result = None
-        if kind == "automatic_verification_result":
+        if (kind == "automatic_verification_result" and self._render_generation is not None and
+                self._render_generation == self._selection_version):
             result = data["data"]
-        elif kind == "user_tool_result":
-            result = data["result"]
         if result:
             report = result.get("data") if result.get("ok") else result.get("report")
             if isinstance(report, dict) and "checks" in report:
@@ -388,6 +399,8 @@ class MixRevisionApp(tk.Tk):
         self._work("Opening project…", load, self._project_ready)
 
     def _project_ready(self, result):
+        self._selection_version += 1
+        self._render_generation = None
         self._pause(); self.player = None; self.report = None
         self.project_dir, self.project = result
         self.project_status.set(self.project_dir.name)
@@ -488,25 +501,30 @@ class MixRevisionApp(tk.Tk):
         self._pause(); self.player = None; self.report = None
         self.verify_status.set("UNVERIFIED  ·  Waiting for the new render")
         self._set_checks("")
+        self._render_generation = self._selection_version
         def run():
             self.session.user_message(prompt + "\nThe application resolved the requested edit to these exact parameters: " + json.dumps(args) + ". Use render_gain_preview with exactly these parameters after confirmation.")
             self.session.confirm_edit(args, expected_project_sha256=project_hash)
             return self.session.run()
-        self._work("Requesting the edit and verifying the preview…", run, self._run_done)
+        self._work("Requesting the edit and verifying the preview…", run, self._run_done,
+                   failed=lambda: setattr(self, "_render_generation", None))
 
     def _ask(self):
         try:
+            if self.busy: raise ValueError("Wait for the current operation to finish.")
             self._require_ready()
             prompt = self.prompt.get("1.0", "end").strip()
             if not prompt: raise ValueError("Enter a message first.")
         except Exception as exc:
             messagebox.showerror("Conversation", str(exc), parent=self); return
+        self._render_generation = None
         def run():
             self.session.user_message(prompt)
             return self.session.run()
         self._work("Asking the model…", run, self._run_done)
 
     def _run_done(self, result):
+        self._render_generation = None
         if not result.get("ok"):
             self.status.set(result["error"]["message"] + " " + result["error"]["remedy"])
         else:
@@ -530,20 +548,47 @@ class MixRevisionApp(tk.Tk):
         self._work("Refreshing renders…", inspect, done)
 
     def _render_selected(self, _event=None):
+        self._selection_version += 1
         self._pause(); self.player = None; self.report = None
         self.verify_status.set("UNVERIFIED  ·  Verify this render before comparison")
         self._set_checks("")
 
     def _verify_selected(self):
+        if self.busy:
+            messagebox.showinfo("Please wait", "An operation is already running.", parent=self); return
         try:
-            self._require_ready()
+            if not self.project or not self.project_dir:
+                raise ValueError("Create or open a project first.")
             render_id = self.render_var.get()
             if render_id not in self.render_ids: raise ValueError("Select a render first.")
         except Exception as exc:
             messagebox.showerror("Verification", str(exc), parent=self); return
+        root, version = self.project_dir, self._selection_version
+        connected = self.connection_label.get().startswith("Connected")
         self._pause(); self.player = None; self.report = None
         self.verify_status.set("UNVERIFIED  ·  Checking…")
-        self._work("Checking preview constraints…", lambda: self.session.verify_from_ui(render_id), self._verification_done)
+        def verify():
+            if connected:
+                return self.session.verify_from_ui(render_id)
+            local = Session(root, _LocalVerificationAdapter(), local_only=True,
+                            event_observer=lambda event: self.messages.put(("event", event)))
+            try:
+                return local.verify_from_ui(render_id)
+            finally:
+                local.close()
+        def current():
+            return self.project_dir == root and self._selection_version == version and self.render_var.get() == render_id
+        def done(result):
+            if not current():
+                self.status.set("Verification finished for the previous selection. Select it to check again.")
+                return
+            report = result.get("data") if result.get("ok") else result.get("report")
+            if isinstance(report, dict) and "checks" in report:
+                self._show_report(report, result.get("ok", False))
+            self._verification_done(result)
+        def failed():
+            if current(): self.verify_status.set("UNVERIFIED  ·  Verification could not complete")
+        self._work("Checking preview constraints…", verify, done, failed=failed)
 
     def _verification_done(self, result):
         if not result.get("ok"):
@@ -563,17 +608,30 @@ class MixRevisionApp(tk.Tk):
         self.checks.configure(state="normal"); self.checks.delete("1.0", "end"); self.checks.insert("1.0", value); self.checks.configure(state="disabled")
 
     def _load_comparison(self):
+        if self.busy:
+            messagebox.showinfo("Please wait", "An operation is already running.", parent=self); return
         if not self.report or self.report.get("render_id") != self.render_var.get():
             messagebox.showerror("Comparison", "Verify the selected render first.", parent=self); return
-        root, report = self.project_dir, self.report
+        root, report, version = self.project_dir, self.report, self._selection_version
+        render_id = report["render_id"]
         self._pause(); self.player = None
         self.verify_status.set("UNVERIFIED  ·  Rechecking project and files…")
+        def current():
+            return (self.project_dir == root and self._selection_version == version and
+                    self.render_var.get() == render_id and self.report is report)
         def done(buffer):
+            if not current():
+                self.status.set("Discarded comparison for the previous selection.")
+                return
             self.player = AudioPlayer(buffer)
             self.choice.set("reference"); self.slider.configure(to=buffer.frames); self.position.set(0)
             self.verify_status.set("VERIFIED COPY LOADED  ·  Before / After share one position")
             self.status.set("Comparison ready. Playback uses the verified copies loaded into memory.")
-        self._work("Loading and rechecking both mixes…", lambda: load_verified_pair(root, report), done)
+        def failed():
+            if current():
+                self.report = None
+                self.verify_status.set("UNVERIFIED  ·  Could not load comparison; verify again")
+        self._work("Loading and rechecking both mixes…", lambda: load_verified_pair(root, report), done, failed=failed)
 
     def _play(self):
         if not self.player:
@@ -607,6 +665,7 @@ class MixRevisionApp(tk.Tk):
                    lambda _: self.status.set("Verified preview exported."))
 
     def _close(self):
+        self.after_cancel(self._poll_id)
         self._pause()
         def close_session():
             if self.session: self.session.close(); self.session = None
