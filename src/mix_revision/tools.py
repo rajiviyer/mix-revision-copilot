@@ -9,7 +9,7 @@ from pathlib import Path
 import uuid
 
 from .project import _hash_file
-from .render import RenderError, _parameter_digest, render_gain_preview
+from .render import RenderError, _eq_parameter_digest, _parameter_digest, render_eq_preview, render_gain_preview
 from .verify import VerificationError, _directory, _regular_file, report_is_current, verify_preview
 
 
@@ -23,12 +23,17 @@ SCHEMAS = {
         "project_id": {"type": "string"}, "project_revision": {"type": "string"},
         "stem_id": {"type": "string"}, "start_frame": {"type": "integer"},
         "end_frame": {"type": "integer"}, "gain_db": {"type": "number"}}),
+    "render_eq_preview": _schema({
+        "project_id": {"type": "string"}, "project_revision": {"type": "string"},
+        "stem_id": {"type": "string"}, "start_frame": {"type": "integer"},
+        "end_frame": {"type": "integer"}, "gain_db": {"type": "number"}, "frequency_hz": {"type": "number"}}),
     "verify_preview": _schema({"project_id": {"type": "string"}, "render_id": {"type": "string"}}),
 }
 
 DESCRIPTIONS = {
     "inspect_project": "Inspect the active project's stems, protection and source integrity.",
     "render_gain_preview": "Render a single confirmed regional gain edit in integer frames; verification runs automatically.",
+    "render_eq_preview": "Render one confirmed regional peaking EQ band (Q=1); verification runs automatically.",
     "verify_preview": "Independently verify an existing render; return the complete report on failure.",
 }
 
@@ -154,7 +159,8 @@ class ProjectTools:
     def confirm(self, args, *, expected_project_sha256=None):
         """Called only by the trusted host after showing this exact edit to the user."""
         self._confirmation = None
-        parsed = validate_arguments("render_gain_preview", json.dumps(args, allow_nan=False))
+        is_eq = isinstance(args, dict) and "frequency_hz" in args
+        parsed = validate_arguments("render_eq_preview" if is_eq else "render_gain_preview", json.dumps(args, allow_nan=False))
         project, project_hash = self._project()
         if expected_project_sha256 is not None and project_hash != expected_project_sha256:
             raise ValueError("Project changed; inspect and confirm the edit again.")
@@ -165,8 +171,15 @@ class ProjectTools:
         gain = parsed["gain_db"]
         if not -24 <= gain <= 24 or parsed["start_frame"] < 0 or parsed["end_frame"] <= parsed["start_frame"]:
             raise ValueError("Enter a valid frame range and gain between -24 and 24 dB.")
-        digest = _parameter_digest(self.project_id, parsed["project_revision"], parsed["stem_id"],
-                                   parsed["start_frame"], parsed["end_frame"], float(gain))
+        if is_eq:
+            stem = next(s for s in project["stems"] if s["id"] == parsed["stem_id"])
+            if not -12 <= gain <= 12 or not 20 <= parsed["frequency_hz"] <= min(20000, stem["sample_rate"] * 0.49):
+                raise ValueError("Choose an EQ gain from -12 to 12 dB and a valid frequency for the sample rate.")
+            digest = _eq_parameter_digest(self.project_id, parsed["project_revision"], parsed["stem_id"],
+                parsed["start_frame"], parsed["end_frame"], float(gain), float(parsed["frequency_hz"]))
+        else:
+            digest = _parameter_digest(self.project_id, parsed["project_revision"], parsed["stem_id"],
+                                       parsed["start_frame"], parsed["end_frame"], float(gain))
         self._confirmation = (digest, project_hash)
         return parsed
 
@@ -205,16 +218,23 @@ class ProjectTools:
                            "renders": self._renders()}, request_id)
             if name == "verify_preview":
                 return self._verify(args["render_id"], request_id)
-            digest = _parameter_digest(self.project_id, args["project_revision"], args["stem_id"],
-                                       args["start_frame"], args["end_frame"], float(args["gain_db"]))
+            is_eq = name == "render_eq_preview"
+            digest = (_eq_parameter_digest(self.project_id, args["project_revision"], args["stem_id"],
+                      args["start_frame"], args["end_frame"], float(args["gain_db"]), float(args["frequency_hz"])) if is_eq else
+                      _parameter_digest(self.project_id, args["project_revision"], args["stem_id"],
+                                        args["start_frame"], args["end_frame"], float(args["gain_db"])))
             if self._confirmation != (digest, manifest_hash):
                 self.clear_confirmation()
                 return error("CONFIRMATION_REQUIRED", "This exact edit has not been confirmed by the user.",
                              "Show the resolved edit and request confirmation before rendering.", request_id)
             self.clear_confirmation()  # A confirmation authorizes at most one render attempt.
-            render = render_gain_preview(self.root, project_revision=args["project_revision"], stem_id=args["stem_id"],
-                start_frame=args["start_frame"], end_frame=args["end_frame"], gain_db=args["gain_db"],
-                expected_project_manifest_sha256=manifest_hash)
+            options = {"project_revision": args["project_revision"], "stem_id": args["stem_id"],
+                       "start_frame": args["start_frame"], "end_frame": args["end_frame"], "gain_db": args["gain_db"],
+                       "expected_project_manifest_sha256": manifest_hash}
+            if is_eq:
+                render = render_eq_preview(self.root, frequency_hz=args["frequency_hz"], **options)
+            else:
+                render = render_gain_preview(self.root, **options)
             render_data = {key: render[key] for key in ("render_id", "edit", "envelope", "artifacts", "parameter_sha256")}
             verify_args = {"project_id": self.project_id, "render_id": render["render_id"]}
             if automatic_trace:

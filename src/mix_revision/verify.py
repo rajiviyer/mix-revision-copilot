@@ -41,11 +41,14 @@ def _safe_reason(exc):
 
 
 def _digest(project_id, revision, edit):
-    fields = ["mix-revision-edit-v1"]
+    is_eq = edit.get("type") == "eq"
+    fields = ["mix-revision-eq-v1" if is_eq else "mix-revision-edit-v1"]
     fields.extend(value.encode("utf-8").hex() for value in (project_id, revision, edit["stem_id"]))
     fields.extend((str(edit["start_frame"]), str(edit["end_frame"])))
     gain = float(edit["gain_db"])
     fields.append(struct.pack(">d", 0.0 if gain == 0 else gain).hex())
+    if is_eq:
+        fields.append(struct.pack(">d", float(edit["frequency_hz"])).hex())
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
@@ -207,16 +210,39 @@ def verify_preview(project_dir, render_id):
         ramp = max(1, (rate * 5 + 500) // 1000)
         if not (0 <= start < end <= frames and end - start >= 2 * ramp + 1):
             raise ValueError("Invalid edit frame range")
+        is_eq = edit.get("type") == "eq"
+        if "type" in edit and not is_eq:
+            raise ValueError("Unknown edit type")
+        if is_eq:
+            frequency = edit["frequency_hz"]
+            if (isinstance(frequency, bool) or not isinstance(frequency, (int, float)) or not math.isfinite(frequency) or
+                    not 20 <= frequency <= min(20000, rate * 0.49) or not -12 <= gain <= 12):
+                raise ValueError("Invalid EQ parameters")
         digest = _digest(project["project_id"], project["revision_id"], edit)
-        if record["parameter_serialization"] != "mix-revision-edit-v1" or record["parameter_sha256"] != digest:
+        version = "mix-revision-eq-v1" if is_eq else "mix-revision-edit-v1"
+        if record["parameter_serialization"] != version or record["parameter_sha256"] != digest:
             raise ValueError("Edit parameter digest does not match")
-        with localcontext() as context:
-            context.prec = 200
-            multiplier = float((Decimal(10).ln() * Decimal.from_float(float(gain) / 20.0)).exp())
-        if record["envelope"] != {"version": 1, "ramp_frames": ramp, "multiplier": multiplier}:
-            raise ValueError("Recorded gain envelope does not match the edit")
+        if is_eq:
+            if record["envelope"] != {"version": 1, "ramp_frames": ramp, "filter": "peaking-eq-v1", "q": 1.0}:
+                raise ValueError("Recorded EQ envelope does not match the edit")
+            # Independently calculate the response and use a transposed filter form.
+            a = math.pow(10.0, gain / 40.0)
+            angle = 2.0 * math.pi * frequency / rate
+            alpha = math.sin(angle) / 2.0
+            a0 = 1.0 + alpha / a
+            coeff = ((1.0 + alpha * a) / a0, (-2.0 * math.cos(angle)) / a0,
+                     (1.0 - alpha * a) / a0, (-2.0 * math.cos(angle)) / a0,
+                     (1.0 - alpha / a) / a0)
+            states = [[0.0, 0.0] for _ in range(2)]
+            multiplier = 1.0
+        else:
+            with localcontext() as context:
+                context.prec = 200
+                multiplier = float((Decimal(10).ln() * Decimal.from_float(float(gain) / 20.0)).exp())
+            if record["envelope"] != {"version": 1, "ramp_frames": ramp, "multiplier": multiplier}:
+                raise ValueError("Recorded gain envelope does not match the edit")
         checks["parameters"] = {"status": "passed"}
-        report.update({"edit": edit, "parameter_serialization": "mix-revision-edit-v1", "parameter_sha256": digest})
+        report.update({"edit": edit, "parameter_serialization": version, "parameter_sha256": digest})
     except (ValueError, KeyError, TypeError, OverflowError, ArithmeticError) as exc:
         checks["parameters"] = {"status": "failed", "reason": str(exc)}
         return _finish(root, report)
@@ -307,6 +333,15 @@ def verify_preview(project_dir, render_id):
                         ch = stem["channels"]
                         samples = values[index][local * ch:local * ch + ch]
                         edited = [x * factor for x in samples] if index == selected else samples
+                        if is_eq and index == selected and start <= frame < end and gain != 0:
+                            edited = []
+                            for channel, sample in enumerate(samples):
+                                b0, b1, b2, a1, a2 = coeff
+                                s1, s2 = states[channel]
+                                filtered = b0 * sample + s1
+                                states[channel] = [b1 * sample - a1 * filtered + s2,
+                                                   b2 * sample - a2 * filtered]
+                                edited.append(sample + (filtered - sample) * weight)
                         if index == selected:
                             for channel, expected in enumerate(edited):
                                 actual = evidence[local * ch + channel]
