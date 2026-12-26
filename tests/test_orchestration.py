@@ -124,6 +124,25 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(result["error"]["code"], "INVALID_ARGUMENTS")
         self.assertEqual(session.tools.invoke("render_gain_preview", json.dumps(self.edit))["error"]["code"], "CONFIRMATION_REQUIRED")
 
+    def test_proposal_validates_without_authorizing_render(self):
+        tools = ProjectTools(self.project_dir)
+        proposal = {"project_id": self.project["project_id"], "stem_id": self.edit["stem_id"],
+                    "start_seconds": "0.002", "end_seconds": "0.015", "gain_db": -20}
+        result = tools.invoke("propose_gain_edit", json.dumps(proposal))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["edit"], self.edit)
+        self.assertEqual(tools.invoke("render_gain_preview", json.dumps(self.edit))["error"]["code"], "CONFIRMATION_REQUIRED")
+        for changes in ({"stem_id": "unknown"}, {"start_seconds": "-1"}, {"end_seconds": "0.003"}, {"gain_db": 30}):
+            result = tools.invoke("propose_gain_edit", json.dumps(dict(proposal, **changes)))
+            self.assertEqual(result["error"]["code"], "INVALID_PROPOSAL")
+            self.assertTrue(result["error"]["remedy"])
+        self.project["protected_regions"] = [{"stem_id": None, "start_frame": 10, "end_frame": 20}]
+        (self.project_dir / "project.json").write_text(json.dumps(self.project), encoding="utf-8")
+        result = tools.invoke("propose_gain_edit", json.dumps(proposal))
+        self.assertEqual(result["error"]["code"], "INVALID_PROPOSAL")
+        self.assertIn("protected", result["error"]["message"])
+        self.assertFalse((self.project_dir / "renders").exists())
+
     def test_schema_rejects_unknown_paths_nonfinite_and_bad_types(self):
         for raw in ('{"project_id":"x","path":"/secret"}', '{"project_id":true}',
                     '{"project_id":"x","project_id":"y"}', '{"project_id": NaN}', '[]'):

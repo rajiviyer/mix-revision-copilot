@@ -38,6 +38,43 @@ class FakeAdapter:
         return [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Preview ready."}]}]
 
 
+class RevisionAdapter:
+    provider = "fake"
+    requests = []
+    def __init__(self, *, api_key, model):
+        self.model = model
+        self.calls = 0
+        RevisionAdapter.requests = []
+    def complete(self, history, tools):
+        self.calls += 1
+        RevisionAdapter.requests.append(list(history))
+        def call(name, args):
+            return [{"type": "function_call", "call_id": f"call-{self.calls}", "name": name,
+                     "arguments": json.dumps(args)}]
+        def message(text):
+            return [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}]
+        if self.calls == 1:
+            context = next(x["content"] for x in reversed(history) if x.get("role") == "user")
+            project_id = json.loads(context.split("active project_id is ")[1].split(". Inspect")[0])
+            return call("inspect_project", {"project_id": project_id})
+        if self.calls == 2:
+            return message("Which time range should I change?")
+        if self.calls == 3:
+            inspection = next(json.loads(x["output"])["data"] for x in history
+                              if x.get("type") == "function_call_output" and json.loads(x["output"]).get("ok"))
+            return call("propose_gain_edit", {"project_id": inspection["project_id"],
+                        "stem_id": inspection["stems"][0]["id"], "start_seconds": "0.002",
+                        "end_seconds": "0.015", "gain_db": -2})
+        if self.calls == 4:
+            return message("I suggest lowering the vocal by 2 dB. Please review the proposal.")
+        if self.calls == 5:
+            prefix = "The user confirmed this exact edit in the application: "
+            confirmed = next(x["content"] for x in reversed(history)
+                             if x.get("role") == "user" and x.get("content", "").startswith(prefix))
+            return call("render_gain_preview", json.loads(confirmed[len(prefix):]))
+        return message("Preview ready.")
+
+
 @unittest.skipIf(tk is None, "Tk is unavailable")
 class DesktopUITests(unittest.TestCase):
     def setUp(self):
@@ -227,6 +264,66 @@ class DesktopUITests(unittest.TestCase):
         self.assertEqual(self.app.project["protected_regions"], [])
         self.assertEqual((original_project / "project.json").read_bytes(), original_manifest)
         self.assertEqual(self.errors, [])
+
+    def test_natural_language_clarification_proposal_and_approval(self):
+        folder = self.root / "natural"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project))
+        self.wait_for(lambda: not self.app.busy)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", RevisionAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "Make the vocal quieter")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.trace.get("1.0", "end"))
+            self.assertFalse((folder / "renders").exists())
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "From 0.002 to 0.015 seconds")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and self.app.edit_end.get() == "0.015")
+            self.assertEqual(self.app.edit_start.get(), "0.002")
+            self.assertEqual(float(self.app.edit_gain.get()), -2)
+            self.assertFalse((folder / "renders").exists())
+            with patch("mix_revision.desktop.messagebox.askyesno", return_value=False):
+                self.app._review_render()
+            self.assertFalse((folder / "renders").exists())
+            self.app._review_render()
+            self.wait_for(lambda: not self.app.busy and self.app.report is not None)
+        self.assertEqual(self.app.report["status"], "passed")
+        self.assertIn("propose_gain_edit", self.app.trace.get("1.0", "end"))
+        self.assertIn("AUTOMATIC VERIFICATION RESULT", self.app.trace.get("1.0", "end"))
+        for old, new in zip(RevisionAdapter.requests, RevisionAdapter.requests[1:]):
+            self.assertEqual(new[:len(old)], old)
+        self.assertEqual(self.errors, [])
+
+    def test_delayed_proposal_does_not_overwrite_changed_controls(self):
+        folder = self.root / "delayed"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project))
+        self.wait_for(lambda: not self.app.busy)
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        class DelayedAdapter(RevisionAdapter):
+            def complete(inner, history, tools):
+                if inner.calls == 2:
+                    started.set()
+                    if not release.wait(10): raise RuntimeError("Timed out")
+                return super().complete(history, tools)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", DelayedAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.trace.get("1.0", "end"))
+            self.app._ask()
+            self.assertTrue(started.wait(5))
+            self.app.edit_gain.set("-9")
+            release.set()
+            self.wait_for(lambda: not self.app.busy and "settings changed" in self.app.status.get())
+        self.assertEqual(self.app.edit_gain.get(), "-9")
+        self.assertFalse((folder / "renders").exists())
 
 
 if __name__ == "__main__":

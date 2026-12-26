@@ -25,6 +25,7 @@ All use JSON objects, reject unknown fields, and return `schema_version`, `reque
 | Tool | Required input | Success result | Representative errors |
 | --- | --- | --- | --- |
 | `inspect_project` | `{project_id: string}` | project revision, stems with IDs, format and frame counts, protected intervals, and source integrity status | `PROJECT_NOT_FOUND`: open a project; `SOURCE_CHANGED`: restore or reimport the source |
+| `propose_gain_edit` | `{project_id: string, stem_id: string, start_seconds: string, end_seconds: string, gain_db: number}` | validated proposed edit in frames and original seconds for review; no approval or render | `INVALID_PROPOSAL`: choose a valid stem, range and gain outside protected regions; `STALE_PROJECT`: inspect again |
 | `render_gain_preview` | `{project_id: string, project_revision: string, stem_id: string, start_frame: integer, end_frame: integer, gain_db: number}` | render ID, reference and preview artifact IDs/hashes, resolved edit and envelope | `INVALID_RANGE`: choose bounds within the project; `PROTECTED_OVERLAP`: select an unprotected range; `REFERENCE_PEAK_EXCEEDED`: revise source levels and reimport; `PREVIEW_PEAK_EXCEEDED`: adjust the requested gain or revise source levels and reimport; `STALE_PROJECT`: inspect again |
 | `verify_preview` | `{project_id: string, render_id: string}` | report ID, artifact hashes, overall status and individual checks with measured evidence | `SOURCE_CHANGED`: restore or reimport; `ARTIFACT_CHANGED`: render again; `VERIFICATION_FAILED`: inspect the full report; `RENDER_NOT_FOUND`: select an existing render |
 
@@ -53,6 +54,8 @@ Version 1 accepts finite gain `[-24, 24]` dB; 0 dB is a no-op. Let `N = end_fram
 Persist each user message, assistant response, tool call and result in order with stable IDs and timestamps. Every model call receives the entire ordered interaction history so far, including all tool calls/results and system instructions; detect context limits and stop with a recoverable error rather than discard history. Run tools through a strict allowlist, validated schemas and deterministic capability checks. Limit steps and surface provider, validation, interruption and tool errors. Do not execute instructions embedded in filenames or tool output.
 
 Display a chronological trace with arguments, results, errors and verification evidence. Export versioned JSON containing all conversation and tool records, model/provider identifiers and artifact/report metadata, without audio or credentials. Explain that names, paths if included, and user text can be sensitive; disclose provider data transfer before a call and require user consent. Keep credentials out of project files and logs. Local storage should be user-controlled, with clear deletion; do not promise encryption or retention guarantees that are not implemented.
+
+For natural-language gain requests, the agent inspects the project, asks about unclear stems or time ranges, and prepares a proposal with `propose_gain_edit`. The host validates the proposal against the current project and populates editable fields. A proposal is not consent; the existing exact confirmation and verification gates still apply. The agent cannot listen to the audio or identify unmarked song sections.
 
 ## Testing strategy
 
