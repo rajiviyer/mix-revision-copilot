@@ -3,26 +3,28 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import queue
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .desktop_logic import resolved_edit
+from .desktop_logic import resolved_edit, resolved_eq_edit
 from .llm import OpenAIResponsesAdapter, ProviderError
 from .orchestration import Session
 from .playback import AudioPlayer, export_verified_preview, load_verified_pair
 from .project import _inspect_wav, create_project
 from .tools import ProjectTools, seconds_to_frame
+from .waveform import waveform_peaks
 
 
-BG = "#10151d"
-PANEL = "#19222d"
-FIELD = "#222e3b"
-TEXT = "#e7eef5"
-MUTED = "#9badbd"
-ACCENT = "#70ddbc"
+BG = "#0d111b"
+PANEL = "#151d2a"
+FIELD = "#202a39"
+TEXT = "#eef2f7"
+MUTED = "#9aabbb"
+ACCENT = "#86e5cc"
 
 
 class _LocalVerificationAdapter:
@@ -42,6 +44,7 @@ class MixRevisionApp(tk.Tk):
         self.minsize(1100, 700)
         self.configure(bg=BG)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mix-worker")
+        self.wave_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="waveform")
         self.messages = queue.Queue()
         self.busy = False
         self.project_dir = None
@@ -56,6 +59,10 @@ class MixRevisionApp(tk.Tk):
         self._seeking = False
         self._selection_version = 0
         self._render_generation = None
+        self._wave_generation = 0
+        self._wave_data = None
+        self._wave_drag = None
+        self._wave_future = None
         self._build_style()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -88,7 +95,9 @@ class MixRevisionApp(tk.Tk):
     def _build_ui(self):
         header = ttk.Frame(self, padding=(24, 18, 24, 12))
         header.pack(fill="x")
-        ttk.Label(header, text="◈  MIX REVISION COPILOT", style="Brand.TLabel").pack(side="left")
+        brand = ttk.Frame(header); brand.pack(side="left")
+        ttk.Label(brand, text="◈  MIX REVISION", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(brand, text="COPILOT  /  YOUR SESSION WORKSPACE", style="Muted.TLabel", font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
         self.project_status = tk.StringVar(value="No project open")
         ttk.Label(header, textvariable=self.project_status, style="Muted.TLabel").pack(side="right")
 
@@ -100,18 +109,21 @@ class MixRevisionApp(tk.Tk):
         body.add(right, weight=2)
         self.tabs = ttk.Notebook(left)
         self.tabs.pack(fill="both", expand=True, padx=(0, 12))
-        self.setup_tab = ttk.Frame(self.tabs, padding=18)
-        self.edit_tab = ttk.Frame(self.tabs, padding=18)
+        setup_page = ttk.Frame(self.tabs)
+        edit_page = ttk.Frame(self.tabs)
+        self.edit_page = edit_page
+        self.setup_tab = self._scrolling_page(setup_page)
+        self.edit_tab = self._scrolling_page(edit_page)
         self.compare_tab = ttk.Frame(self.tabs, padding=18)
-        self.tabs.add(self.setup_tab, text="01  Project")
-        self.tabs.add(self.edit_tab, text="02  Revision")
-        self.tabs.add(self.compare_tab, text="03  Compare")
+        self.tabs.add(setup_page, text="01  Project")
+        self.tabs.add(edit_page, text="02  Studio")
+        self.tabs.add(self.compare_tab, text="03  Listen & verify")
         self._build_setup()
         self._build_edit()
         self._build_compare()
 
-        ttk.Label(right, text="SESSION TRACE", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        ttk.Label(right, text="Conversation, tool calls and verification", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
+        ttk.Label(right, text="COPILOT  /  SESSION", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(right, text="Your conversation and the actions behind it", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
         trace_frame = ttk.Frame(right, style="Card.TFrame")
         trace_frame.pack(fill="both", expand=True)
         self.trace = tk.Text(trace_frame, bg="#121a23", fg=TEXT, insertbackground=TEXT, relief="flat",
@@ -122,6 +134,18 @@ class MixRevisionApp(tk.Tk):
         scroll.pack(side="right", fill="y")
         self.status = tk.StringVar(value="Create or open a project to begin.")
         ttk.Label(self, textvariable=self.status, style="Muted.TLabel", padding=(24, 0, 24, 12)).pack(fill="x")
+
+    def _scrolling_page(self, page):
+        canvas = tk.Canvas(page, bg=BG, highlightthickness=0)
+        scroll = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        content = ttk.Frame(canvas, padding=18)
+        window = canvas.create_window(0, 0, anchor="nw", window=content)
+        content.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+        return content
 
     def _build_setup(self):
         frame = self.setup_tab
@@ -172,10 +196,58 @@ class MixRevisionApp(tk.Tk):
 
     def _build_edit(self):
         frame = self.edit_tab
-        ttk.Label(frame, text="Describe the revision", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(frame, text="Your chosen times are resolved to frames before you confirm.", style="Muted.TLabel").pack(anchor="w", pady=(4, 14))
-        creds = ttk.Frame(frame, style="Card.TFrame", padding=12); creds.pack(fill="x", pady=(0, 16))
-        ttk.Label(creds, text="MODEL CONNECTION", style="Card.TLabel", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        ttk.Label(frame, text="Shape the moment", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(frame, text="Choose a stem, select a section, and decide what it needs.", style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
+        track = ttk.Frame(frame); track.pack(fill="x")
+        ttk.Label(track, text="SELECTED STEM", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        self.edit_stem = tk.StringVar()
+        self.edit_stem_combo = ttk.Combobox(track, textvariable=self.edit_stem, state="readonly")
+        self.edit_stem_combo.pack(fill="x", pady=(5, 8))
+        self.edit_stem_combo.bind("<<ComboboxSelected>>", self._request_waveform)
+        wave_header = ttk.Frame(frame); wave_header.pack(fill="x")
+        ttk.Label(wave_header, text="WAVEFORM", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).pack(side="left")
+        self.wave_status = tk.StringVar(value="Open a project to view a stem")
+        ttk.Label(wave_header, textvariable=self.wave_status, style="Muted.TLabel", font=("Segoe UI", 8)).pack(side="right")
+        self.wave_canvas = tk.Canvas(frame, height=112, bg="#111b27", highlightthickness=1,
+                                     highlightbackground="#2c3a4b", cursor="crosshair")
+        self.wave_canvas.pack(fill="x", pady=(5, 10))
+        self.wave_canvas.bind("<Configure>", lambda event: self._draw_waveform())
+        self.wave_canvas.bind("<ButtonPress-1>", self._wave_start)
+        self.wave_canvas.bind("<B1-Motion>", self._wave_move)
+        self.wave_canvas.bind("<ButtonRelease-1>", self._wave_end)
+        self.edit_start = tk.StringVar(value="0"); self.edit_end = tk.StringVar(value="1")
+        self.edit_gain = tk.StringVar(value="-2")
+        self.edit_start.trace_add("write", lambda *args: self._draw_waveform())
+        self.edit_end.trace_add("write", lambda *args: self._draw_waveform())
+        form = ttk.Frame(frame); form.pack(fill="x")
+        self.edit_form = form
+        ttk.Label(form, text="EDIT", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(form, text="FROM  /  SEC", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).grid(row=0, column=1, sticky="w", padx=(10, 0))
+        ttk.Label(form, text="TO  /  SEC", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).grid(row=0, column=2, sticky="w", padx=(10, 0))
+        ttk.Label(form, text="CHANGE  /  dB", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).grid(row=0, column=3, sticky="w", padx=(10, 0))
+        self.edit_mode = tk.StringVar(value="Volume")
+        self.mode_combo = ttk.Combobox(form, textvariable=self.edit_mode, state="readonly", width=11, values=["Volume", "Tone / EQ"])
+        self.mode_combo.grid(row=1, column=0, sticky="ew", pady=(5, 0))
+        self.mode_combo.bind("<<ComboboxSelected>>", self._mode_changed)
+        ttk.Entry(form, textvariable=self.edit_start, width=9).grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(5, 0))
+        ttk.Entry(form, textvariable=self.edit_end, width=9).grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(5, 0))
+        ttk.Entry(form, textvariable=self.edit_gain, width=9).grid(row=1, column=3, sticky="ew", padx=(10, 0), pady=(5, 0))
+        self.eq_frequency = tk.StringVar(value="1000")
+        self.eq_controls = ttk.Frame(frame)
+        ttk.Label(self.eq_controls, text="CENTER FREQUENCY  /  Hz", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).pack(side="left")
+        ttk.Entry(self.eq_controls, textvariable=self.eq_frequency, width=10).pack(side="left", padx=10)
+        ttk.Label(self.eq_controls, text="One bell band · Q 1 · ±12 dB", style="Muted.TLabel").pack(side="left")
+        for col in range(4): form.columnconfigure(col, weight=1)
+        ttk.Label(frame, text="MESSAGE TO COPILOT", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(12, 5))
+        self.prompt = tk.Text(frame, height=2, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", padx=8, pady=6, font=("Segoe UI", 10))
+        self.prompt.pack(fill="x")
+        self.prompt.insert("1.0", "Please apply this change and verify the preview.")
+        row = ttk.Frame(frame); row.pack(fill="x", pady=(10, 12))
+        self.render_button = ttk.Button(row, text="Review & render  →", style="Accent.TButton", command=self._review_render)
+        self.render_button.pack(side="left")
+        ttk.Button(row, text="Ask Copilot", command=self._ask).pack(side="left", padx=8)
+        creds = ttk.Frame(frame, style="Card.TFrame", padding=10); creds.pack(fill="x")
+        ttk.Label(creds, text="MODEL CONNECTION", style="Card.TLabel", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
         ttk.Label(creds, text="OpenAI API key", style="Card.TLabel").grid(row=1, column=0, sticky="w")
         self.api_key = tk.StringVar(); ttk.Entry(creds, textvariable=self.api_key, show="•", width=26).grid(row=1, column=1, sticky="ew", padx=8)
         ttk.Label(creds, text="Model", style="Card.TLabel").grid(row=1, column=2, sticky="w")
@@ -188,30 +260,7 @@ class MixRevisionApp(tk.Tk):
         creds.columnconfigure(1, weight=1)
         self.connection_label = tk.StringVar(value="Not connected")
         ttk.Label(creds, textvariable=self.connection_label, style="CardMuted.TLabel").grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
-        ttk.Button(creds, text="Disconnect", command=self._disconnect).grid(row=4, column=0, sticky="w", pady=(8, 0))
-
-        form = ttk.Frame(frame); form.pack(fill="x")
-        ttk.Label(form, text="Stem", width=15).grid(row=0, column=0, sticky="w", pady=6)
-        self.edit_stem = tk.StringVar()
-        self.edit_stem_combo = ttk.Combobox(form, textvariable=self.edit_stem, state="readonly")
-        self.edit_stem_combo.grid(row=0, column=1, columnspan=3, sticky="ew", pady=6)
-        ttk.Label(form, text="From seconds").grid(row=1, column=0, sticky="w", pady=6)
-        self.edit_start = tk.StringVar(value="0"); ttk.Entry(form, textvariable=self.edit_start, width=14).grid(row=1, column=1, sticky="ew", pady=6)
-        ttk.Label(form, text="To seconds").grid(row=1, column=2, sticky="w", padx=(14, 5))
-        self.edit_end = tk.StringVar(value="1"); ttk.Entry(form, textvariable=self.edit_end, width=14).grid(row=1, column=3, sticky="ew", pady=6)
-        ttk.Label(form, text="Gain (dB)").grid(row=2, column=0, sticky="w", pady=6)
-        self.edit_gain = tk.StringVar(value="-2"); ttk.Entry(form, textvariable=self.edit_gain, width=14).grid(row=2, column=1, sticky="ew", pady=6)
-        form.columnconfigure(1, weight=1); form.columnconfigure(3, weight=1)
-        ttk.Label(frame, text="Describe your request", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(16, 6))
-        self.prompt = tk.Text(frame, height=4, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", padx=8, pady=8, font=("Segoe UI", 10))
-        self.prompt.pack(fill="x")
-        self.prompt.insert("1.0", "Please apply this regional gain change and verify the preview.")
-        row = ttk.Frame(frame); row.pack(fill="x", pady=16)
-        self.render_button = ttk.Button(row, text="Review & render", style="Accent.TButton", command=self._review_render)
-        self.render_button.pack(side="left")
-        ttk.Button(row, text="Ask without rendering", command=self._ask).pack(side="left", padx=8)
-        ttk.Label(frame, text="Model text alone never marks a preview verified. Review the check results in Compare.",
-                  style="Muted.TLabel", wraplength=700).pack(anchor="w")
+        ttk.Button(creds, text="Disconnect", command=self._disconnect).grid(row=4, column=0, sticky="w", pady=(5, 0))
 
     def _build_compare(self):
         frame = self.compare_tab
@@ -226,6 +275,11 @@ class MixRevisionApp(tk.Tk):
         ttk.Button(row, text="Verify selected", command=self._verify_selected).pack(side="left")
         self.verify_status = tk.StringVar(value="UNVERIFIED  ·  Select a render and run verification")
         ttk.Label(frame, textvariable=self.verify_status, foreground=ACCENT, font=("Segoe UI", 11, "bold"), wraplength=700).pack(anchor="w", pady=(18, 8))
+        ttk.Label(frame, text="EDITED STEM  /  SOURCE WAVEFORM", style="Muted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 4))
+        self.compare_wave = tk.Canvas(frame, height=65, bg="#111b27", highlightthickness=1, highlightbackground="#2c3a4b")
+        self.compare_wave.pack(fill="x", pady=(0, 10))
+        self.compare_wave.bind("<Configure>", lambda event: self._draw_waveform())
+        self.compare_wave.bind("<Button-1>", self._wave_seek)
         checks_frame = ttk.Frame(frame); checks_frame.pack(fill="both", expand=True)
         self.checks = tk.Text(checks_frame, height=12, bg=FIELD, fg=TEXT, relief="flat", wrap="word", padx=10, pady=10, font=("Consolas", 9), state="disabled")
         checks_scroll = ttk.Scrollbar(checks_frame, command=self.checks.yview)
@@ -273,6 +327,12 @@ class MixRevisionApp(tk.Tk):
                 item = self.messages.get_nowait()
                 if item[0] == "event":
                     self._event(item[1])
+                elif item[0] == "waveform":
+                    _, generation, value, failure = item
+                    if generation == self._wave_generation:
+                        self._wave_data = value
+                        self.wave_status.set(failure or "Scaled to fit · drag to select · outlines show protection")
+                        self._draw_waveform()
                 elif item[0] == "done":
                     _, done, result, failure, failed = item
                     self.busy = False
@@ -290,6 +350,7 @@ class MixRevisionApp(tk.Tk):
                 self.position.set(frame)
             rate = self.player.buffer.rate
             self.position_label.set(f"{self._clock(frame / rate)} / {self._clock(self.player.buffer.frames / rate)}")
+            self._update_playhead(frame, self.player.buffer.frames)
             if frame >= self.player.buffer.frames:
                 self._pause()
         self._poll_id = self.after(100, self._poll)
@@ -298,6 +359,125 @@ class MixRevisionApp(tk.Tk):
     def _clock(seconds):
         minutes, seconds = divmod(int(seconds), 60)
         return f"{minutes}:{seconds:02d}"
+
+    def _mode_changed(self, _event=None):
+        if self.edit_mode.get() == "Tone / EQ":
+            self.eq_controls.pack(fill="x", after=self.edit_form, pady=(8, 0))
+        else:
+            self.eq_controls.pack_forget()
+
+    def _request_waveform(self, _event=None):
+        self._wave_generation += 1
+        generation = self._wave_generation
+        if self._wave_future:
+            self._wave_future.cancel()
+        self._wave_data = None
+        self._draw_waveform()
+        index = self.edit_stem_combo.current()
+        if not self.project or not 0 <= index < len(self.project["stems"]):
+            self.wave_status.set("Open a project to view a stem")
+            return
+        stem = dict(self.project["stems"][index])
+        self.wave_status.set("Reading waveform…")
+        def read():
+            try:
+                value = waveform_peaks(stem, cancelled=lambda: generation != self._wave_generation)
+                self.messages.put(("waveform", generation, value, None))
+            except Exception as exc:
+                self.messages.put(("waveform", generation, None, str(exc)))
+        self._wave_future = self.wave_executor.submit(read)
+
+    def _draw_waveform(self):
+        if not hasattr(self, "wave_canvas"):
+            return
+        for canvas in (self.wave_canvas, getattr(self, "compare_wave", None)):
+            if canvas is None: continue
+            canvas.delete("all")
+            width, height = max(canvas.winfo_width(), 2), max(canvas.winfo_height(), 2)
+            left, right = 12, max(13, width - 12)
+            middle = (height - 16) / 2
+            canvas.create_line(left, middle, right, middle, fill="#425264")
+            if not self._wave_data:
+                canvas.create_text(width / 2, middle, text="Waveform appears after you select a stem", fill=MUTED, font=("Segoe UI", 9))
+                continue
+            data = self._wave_data
+            if canvas is getattr(self, "compare_wave", None) and self.report and self.report.get("edit", {}).get("stem_id") != data["stem_id"]:
+                canvas.create_text(width / 2, middle, text="Select the edited stem in Studio to see its waveform", fill=MUTED, font=("Segoe UI", 9))
+                continue
+            frames, rate = data["frames"], data["sample_rate"]
+            def x(frame): return left + (right - left) * max(0, min(frames, frame)) / frames
+            if self.project:
+                for region in self.project["protected_regions"]:
+                    if region["stem_id"] in (None, data["stem_id"]):
+                        canvas.create_rectangle(x(region["start_frame"]), 1, x(region["end_frame"]), height - 17,
+                                                fill="#4b3435", outline="")
+            try:
+                if canvas is getattr(self, "compare_wave", None) and self.report:
+                    start, end = self.report["edit"]["start_frame"], self.report["edit"]["end_frame"]
+                else:
+                    start, end = seconds_to_frame(self.edit_start.get(), rate), seconds_to_frame(self.edit_end.get(), rate)
+                if start < end:
+                    canvas.create_rectangle(x(start), 1, x(end), height - 17, fill="#214a46", outline="")
+            except (ValueError, KeyError, TypeError):
+                pass
+            # Redraw protection over the selection so protected regions remain visible.
+            if self.project:
+                for region in self.project["protected_regions"]:
+                    if region["stem_id"] in (None, data["stem_id"]):
+                        canvas.create_rectangle(x(region["start_frame"]), 1, x(region["end_frame"]), height - 17,
+                                                outline="#d39282", width=1)
+            peaks = data["peaks"]
+            scale = max((max(abs(a), abs(b)) for a, b in peaks), default=1.0) or 1.0
+            amplitude = max(1, (height - 22) / 2 - 3)
+            for i, (low, high) in enumerate(peaks):
+                xpos = left + (right - left) * (i + 0.5) / len(peaks)
+                canvas.create_line(xpos, middle - high / scale * amplitude, xpos, middle - low / scale * amplitude,
+                                   fill="#8fd8c6")
+            for fraction in (0, 0.25, 0.5, 0.75, 1):
+                label = self._clock(frames * fraction / rate)
+                canvas.create_text(left + (right - left) * fraction, height - 8, text=label,
+                                   fill=MUTED, font=("Segoe UI", 7), anchor="center")
+            canvas.create_line(left, 0, left, height - 17, fill="#f0c98d", width=2, tags="playhead")
+        if self.player:
+            frame, _ = self.player.buffer.position()
+            self._update_playhead(frame, self.player.buffer.frames)
+
+    def _update_playhead(self, frame, total):
+        if not total: return
+        for canvas in (self.wave_canvas, self.compare_wave):
+            width, height = max(canvas.winfo_width(), 2), max(canvas.winfo_height(), 2)
+            x = 12 + max(1, width - 24) * min(frame, total) / total
+            canvas.coords("playhead", x, 0, x, height - 17)
+
+    def _frame_at(self, canvas, xpos):
+        if not self._wave_data: return None
+        width = max(canvas.winfo_width() - 24, 1)
+        return max(0, min(self._wave_data["frames"], round((xpos - 12) * self._wave_data["frames"] / width)))
+
+    def _wave_start(self, event):
+        self._wave_drag = self._frame_at(self.wave_canvas, event.x)
+
+    def _wave_move(self, event):
+        if self._wave_drag is None or not self._wave_data: return
+        other = self._frame_at(self.wave_canvas, event.x)
+        start, end = sorted((self._wave_drag, other))
+        if start == end: return
+        rate = Decimal(self._wave_data["sample_rate"])
+        self.edit_start.set(str(Decimal(start) / rate))
+        self.edit_end.set(str(Decimal(end) / rate))
+
+    def _wave_end(self, event):
+        self._wave_move(event)
+        self._wave_drag = None
+
+    def _wave_seek(self, event):
+        if (self.player and self._wave_data and self.report and
+                self.report.get("edit", {}).get("stem_id") == self._wave_data["stem_id"] and
+                self.player.buffer.frames == self._wave_data["frames"]):
+            frame = self._frame_at(self.compare_wave, event.x)
+            self.player.buffer.seek(frame)
+            self.position.set(frame)
+            self._update_playhead(frame, self.player.buffer.frames)
 
     def _event(self, event):
         kind, data = event["kind"], event["data"]
@@ -429,7 +609,8 @@ class MixRevisionApp(tk.Tk):
             if self.session: self.session.close(); self.session = None
         self.executor.submit(close_old)
         self.status.set("Project ready. Connect a model to start a conversation.")
-        self.tabs.select(self.edit_tab)
+        self.tabs.select(self.edit_page)
+        self._request_waveform()
         self._refresh_renders()
 
     def _connect(self):
@@ -489,10 +670,18 @@ class MixRevisionApp(tk.Tk):
                 raise ValueError("The project changed. Reopen it before reviewing this edit.")
             index = self.edit_stem_combo.current()
             if index < 0: raise ValueError("Select a stem.")
-            args = resolved_edit(self.project, self.project["stems"][index]["id"], self.edit_start.get(), self.edit_end.get(), self.edit_gain.get())
+            stem_id = self.project["stems"][index]["id"]
+            is_eq = self.edit_mode.get() == "Tone / EQ"
+            if is_eq:
+                args = resolved_eq_edit(self.project, stem_id, self.edit_start.get(), self.edit_end.get(),
+                                        self.edit_gain.get(), self.eq_frequency.get())
+            else:
+                args = resolved_edit(self.project, stem_id, self.edit_start.get(), self.edit_end.get(), self.edit_gain.get())
+            tool_name = "render_eq_preview" if is_eq else "render_gain_preview"
             prompt = self.prompt.get("1.0", "end").strip()
             if not prompt: raise ValueError("Describe the requested revision.")
-            detail = (f"Stem: {self.edit_stem.get()}\nFrom: {self.edit_start.get()} s → frame {args['start_frame']}\n"
+            effect = f"Tone / EQ at {args['frequency_hz']:g} Hz, Q 1" if is_eq else "Volume"
+            detail = (f"Edit: {effect}\nStem: {self.edit_stem.get()}\nFrom: {self.edit_start.get()} s → frame {args['start_frame']}\n"
                       f"To: {self.edit_end.get()} s → frame {args['end_frame']} (end excluded)\nGain: {args['gain_db']} dB\n\n"
                       "This range does not overlap a protected region. Render and verify this exact edit?")
             if not messagebox.askyesno("Confirm exact edit", detail, parent=self): return
@@ -503,7 +692,7 @@ class MixRevisionApp(tk.Tk):
         self._set_checks("")
         self._render_generation = self._selection_version
         def run():
-            self.session.user_message(prompt + "\nThe application resolved the requested edit to these exact parameters: " + json.dumps(args) + ". Use render_gain_preview with exactly these parameters after confirmation.")
+            self.session.user_message(prompt + "\nThe application resolved the requested edit to these exact parameters: " + json.dumps(args) + f". Use {tool_name} with exactly these parameters after confirmation.")
             self.session.confirm_edit(args, expected_project_sha256=project_hash)
             return self.session.run()
         self._work("Requesting the edit and verifying the preview…", run, self._run_done,
@@ -602,7 +791,17 @@ class MixRevisionApp(tk.Tk):
         self.report = report if passed and report.get("status") == "passed" else None
         self.render_var.set(report.get("render_id", ""))
         self.verify_status.set("CHECKS PASSED  ·  Load comparison to check current files" if self.report else "UNVERIFIED  ·  Verification failed")
-        self._set_checks(json.dumps(report.get("checks", {}), ensure_ascii=True, indent=2))
+        lines = []
+        for name, check in report.get("checks", {}).items():
+            status = check.get("status", "unknown").upper()
+            lines.append(f"{status:8}  {name.replace('_', ' ').title()}")
+            if check.get("reason"): lines.append("             " + str(check["reason"]))
+            if check.get("failed_frame_ranges"): lines.append("             Frames: " + str(check["failed_frame_ranges"]))
+            if "max_deviation" in check: lines.append(f"             Maximum difference: {check['max_deviation']:.8g}")
+            if name == "peaks":
+                lines.append(f"             Before: {check.get('reference_max', 0):.4f}  ·  After: {check.get('preview_max', 0):.4f}")
+        self._set_checks("\n".join(lines))
+        self._draw_waveform()
 
     def _set_checks(self, value):
         self.checks.configure(state="normal"); self.checks.delete("1.0", "end"); self.checks.insert("1.0", value); self.checks.configure(state="disabled")
@@ -666,6 +865,8 @@ class MixRevisionApp(tk.Tk):
 
     def _close(self):
         self.after_cancel(self._poll_id)
+        self._wave_generation += 1
+        self.wave_executor.shutdown(wait=False, cancel_futures=True)
         self._pause()
         def close_session():
             if self.session: self.session.close(); self.session = None

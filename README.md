@@ -1,13 +1,13 @@
 # Mix Revision Copilot
 
-A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. The first desktop workflow is under independent review.
+A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems.
 
 - [Product contract](docs/product-contract.md)
 - [Architecture and tool contracts](docs/architecture.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [First review task](tasks/0001-product-and-architecture.md)
 
-The first workflow imports aligned producer-supplied stems, applies a requested regional gain change, verifies the preview and compares before and after.
+The desktop workflow imports aligned producer-supplied stems, applies a regional volume or one-band bell EQ change, verifies the preview and compares before and after.
 
 ## Run on Windows
 
@@ -21,8 +21,8 @@ python -m venv .venv
 Open `.venv\Scripts\mix-revision-copilot.exe` to start the desktop application. An OpenAI API key, access to the selected model, and a working audio output device are needed for the complete workflow. Existing renders can be verified locally and compared without a model connection. No API key or real-provider request is required for the automated tests.
 
 1. Select aligned 16-bit or 24-bit PCM WAV stems and a new project location. Add protected regions or explicitly confirm that there are none, and confirm frame-zero alignment.
-2. Connect a model after reviewing the provider disclosure. Choose the stem, start and end times, and gain; review the resolved frames and confirm the exact edit.
-3. Follow the conversation and tool trace. In **Compare**, inspect the individual verification checks, load the verified comparison, and switch between Before and After at the same position. A verified preview can be exported to a new WAV file.
+2. In **Studio**, connect a model after reviewing the provider disclosure. Choose a stem and drag on its waveform to select a section, or enter the times. Select volume or tone/EQ, enter the settings, review the resolved frames and confirm the edit. EQ offers one bell band with fixed Q 1 and gain from -12 to +12 dB; set its center frequency in Hz.
+3. Follow the conversation and tool trace. In **Listen & verify**, inspect the individual verification checks, load the verified comparison, and switch between Before and After at the same position. The displayed waveform is the edited stem's original source, scaled to fit; protection is outlined. A verified preview can be exported to a new WAV file.
 
 To change an existing project's protection, use **Edit open project's protection in a new project**. This creates a separate project from the original stems and leaves the existing project and its reports intact. The comparison player currently loads up to 512 MiB of combined audio into memory and plays verified copies only. It requires a playback device that supports the project's sample rate. Device processing and latency are outside the file-verification guarantee.
 
@@ -38,6 +38,7 @@ The replaceable adapter includes an OpenAI Responses implementation. The applica
 | --- | --- |
 | “What stems and protected regions are in this project?” | `inspect_project` |
 | “Turn the vocal down 2 dB from 12 to 18 seconds.” | The application converts seconds to frames and displays the resolved edit; after the user confirms it, `render_gain_preview` receives the frame bounds. |
+| “Reduce 1 kHz by 3 dB on the vocal from 12 to 18 seconds.” | After confirmation, `render_eq_preview` applies one bell EQ band to the selected section. |
 | “Check that the preview respects the edit and protected regions.” | `verify_preview` |
 
 Each tool has a strict schema and returns an error with a remedy. The application confirms the resolved edit through a separate trusted action; the model cannot approve it. See the architecture for arguments, results, and errors.

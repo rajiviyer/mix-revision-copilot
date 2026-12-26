@@ -29,3 +29,19 @@ def resolved_edit(project, stem_id, start_seconds, end_seconds, gain_text):
     return {"project_id": project["project_id"], "project_revision": project["revision_id"],
             "stem_id": stem_id, "start_frame": start, "end_frame": end,
             "gain_db": float(gain)}
+
+
+def resolved_eq_edit(project, stem_id, start_seconds, end_seconds, gain_text, frequency_text):
+    edit = resolved_edit(project, stem_id, start_seconds, end_seconds, gain_text)
+    stem = next(item for item in project["stems"] if item["id"] == stem_id)
+    try:
+        if not isinstance(frequency_text, str) or len(frequency_text) > 100:
+            raise ValueError("Enter a valid EQ frequency.")
+        frequency = Decimal(frequency_text)
+        if (not frequency.is_finite() or not 20 <= frequency <= min(20000, Decimal(stem["sample_rate"]) * Decimal("0.49")) or
+                not -12 <= edit["gain_db"] <= 12):
+            raise ValueError("Choose an EQ gain from -12 to 12 dB and a frequency below half the sample rate.")
+    except InvalidOperation as exc:
+        raise ValueError("Enter a valid EQ frequency.") from exc
+    edit["frequency_hz"] = float(frequency)
+    return edit
