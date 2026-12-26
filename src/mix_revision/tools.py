@@ -151,11 +151,13 @@ class ProjectTools:
                 continue
         return sorted(found, key=lambda item: item["render_id"])
 
-    def confirm(self, args):
+    def confirm(self, args, *, expected_project_sha256=None):
         """Called only by the trusted host after showing this exact edit to the user."""
         self._confirmation = None
         parsed = validate_arguments("render_gain_preview", json.dumps(args, allow_nan=False))
         project, project_hash = self._project()
+        if expected_project_sha256 is not None and project_hash != expected_project_sha256:
+            raise ValueError("Project changed; inspect and confirm the edit again.")
         if parsed["project_id"] != self.project_id or project["project_id"] != self.project_id or parsed["project_revision"] != project["revision_id"]:
             raise ValueError("Project changed; inspect and confirm the edit again.")
         if parsed["stem_id"] not in [s.get("id") for s in project["stems"]]:

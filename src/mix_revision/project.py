@@ -99,12 +99,16 @@ def _inspect_wav(path: Path) -> dict:
 
 
 def create_project(destination: str | Path, stems: list[str | Path], *,
-                   alignment_confirmed: bool, no_protected_regions: bool) -> dict:
+                   alignment_confirmed: bool, no_protected_regions: bool,
+                   protected_regions: list[dict] | None = None) -> dict:
     """Validate all inputs and create a new manifest without changing originals."""
     if alignment_confirmed is not True:
         raise ImportErrorDetail("Confirm that every stem starts at the same timeline frame zero.")
-    if no_protected_regions is not True:
-        raise ImportErrorDetail("Explicitly confirm that there are no protected regions; region editing is not available yet.")
+    if protected_regions is not None and not isinstance(protected_regions, list):
+        raise ImportErrorDetail("Protected regions must be a list.")
+    regions = protected_regions or []
+    if (no_protected_regions is True and regions) or (not regions and no_protected_regions is not True):
+        raise ImportErrorDetail("Define protected regions or explicitly confirm that there are none.")
     if not stems:
         raise ImportErrorDetail("Select at least one stem.")
     dest = Path(destination).expanduser().resolve()
@@ -136,9 +140,19 @@ def create_project(destination: str | Path, stems: list[str | Path], *,
         for entry in entries:
             if _hash_file(Path(entry["source_path"])) != entry["sha256"]:
                 raise ImportErrorDetail(f"{Path(entry['source_path']).name}: source changed during import; restore it and retry.")
+        saved_regions = []
+        for region in regions:
+            if not isinstance(region, dict) or set(region) != {"stem_index", "start_frame", "end_frame"}:
+                raise ImportErrorDetail("Each protected region needs a stem and frame bounds.")
+            index, start, end = region["stem_index"], region["start_frame"], region["end_frame"]
+            if ((index is not None and (type(index) is not int or not 0 <= index < len(entries))) or
+                    type(start) is not int or type(end) is not int or not 0 <= start < end <= expected[1]):
+                raise ImportErrorDetail("Protected regions must use a valid stem and frame range.")
+            saved_regions.append({"stem_id": None if index is None else entries[index]["id"],
+                                  "start_frame": start, "end_frame": end})
         manifest = {"schema_version": 1, "project_id": str(uuid.uuid4()),
                     "revision_id": str(uuid.uuid4()), "alignment_confirmed": True,
-                    "protected_regions": [], "stems": entries}
+                    "protected_regions": saved_regions, "stems": entries}
         dest.mkdir(parents=False, exist_ok=False)
         # Publish only a complete manifest, without replacing an existing path.
         temporary = dest / f".project-{uuid.uuid4().hex}.tmp"
