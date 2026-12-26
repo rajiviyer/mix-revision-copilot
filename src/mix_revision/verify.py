@@ -29,6 +29,17 @@ CHECKS = ("project", "parameters", "protection", "sources", "artifacts", "format
           "edited_stem", "untouched", "protected_samples", "reference_mix", "preview_mix", "peaks", "bindings")
 
 
+class _SafePathError(OSError):
+    """An explicitly constructed path error containing a filename only."""
+
+
+def _safe_reason(exc):
+    if isinstance(exc, OSError) and not isinstance(exc, _SafePathError):
+        name = Path(os.fsdecode(exc.filename)).name if exc.filename else None
+        return f"{name}: file is unavailable or inaccessible." if name else "A required file or directory is unavailable or inaccessible."
+    return str(exc)
+
+
 def _digest(project_id, revision, edit):
     fields = ["mix-revision-edit-v1"]
     fields.extend(value.encode("utf-8").hex() for value in (project_id, revision, edit["stem_id"]))
@@ -42,7 +53,7 @@ def _directory(path):
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or
             getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
-        raise OSError(f"{path.name} must be a regular directory, not a link or junction")
+        raise _SafePathError(f"{path.name} must be a regular directory, not a link or junction")
 
 
 def _regular_file(path):
@@ -50,7 +61,7 @@ def _regular_file(path):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or
             getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
-        raise OSError(f"{path.name} must be a regular file, not a link or reparse point")
+        raise _SafePathError(f"{path.name} must be a regular file, not a link or reparse point")
 
 
 def _has_file_identity(path):
@@ -77,7 +88,7 @@ def _output_files(manifest_path, project_path, directory, source_paths):
         artifact = directory / name
         _regular_file(artifact)
         if any(_aliases_source(artifact, source) for source in source_paths):
-            raise OSError(f"{name} aliases an original source; render again")
+            raise _SafePathError(f"{name} aliases an original source; render again")
 
 
 def _wav(path, tag, bits, channels, rate, frames):
@@ -156,7 +167,7 @@ def verify_preview(project_dir, render_id):
         manifest_hash = _hash_file(manifest_path)
         record = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise VerificationError("RENDER_NOT_FOUND", f"Cannot open the render: {exc}.") from exc
+        raise VerificationError("RENDER_NOT_FOUND", "The selected render could not be opened.") from exc
 
     checks = {name: {"status": "skipped", "reason": "A required earlier check did not pass."} for name in CHECKS}
     report = {"schema_version": 1, "report_id": str(uuid.uuid4()), "render_id": render_id,
@@ -178,7 +189,7 @@ def verify_preview(project_dir, render_id):
         checks["project"] = {"status": "passed"}
         report["bindings"]["project_manifest_sha256"] = project_hash
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        checks["project"] = {"status": "failed", "reason": str(exc)}
+        checks["project"] = {"status": "failed", "reason": _safe_reason(exc)}
         return _finish(root, report)
 
     try:
@@ -236,7 +247,7 @@ def verify_preview(project_dir, render_id):
             paths["source:" + stem["id"]] = (path, stem["sha256"])
         checks["sources"] = {"status": "passed"}
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        checks["sources"] = {"status": "failed", "reason": str(exc)}
+        checks["sources"] = {"status": "failed", "reason": _safe_reason(exc)}
         return _finish(root, report)
 
     try:
@@ -253,7 +264,7 @@ def verify_preview(project_dir, render_id):
         report["bindings"]["sources"] = {s["id"]: s["sha256"] for s in stems}
         report["bindings"]["artifacts"] = {name: record["artifacts"][name]["sha256"] for name in NAMES}
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        checks["artifacts"] = {"status": "failed", "reason": str(exc)}
+        checks["artifacts"] = {"status": "failed", "reason": _safe_reason(exc)}
         return _finish(root, report)
 
     try:
@@ -268,7 +279,7 @@ def verify_preview(project_dir, render_id):
                             stems[selected]["channels"] if name == "edited-stem.wav" else 2, rate, frames) for name in NAMES)
         checks["format"] = {"status": "passed"}
     except (OSError, ValueError, KeyError, TypeError, struct.error) as exc:
-        checks["format"] = {"status": "failed", "reason": str(exc)}
+        checks["format"] = {"status": "failed", "reason": _safe_reason(exc)}
         return _finish(root, report)
 
     for name in ("edited_stem", "untouched", "protected_samples", "reference_mix", "preview_mix"):
@@ -332,7 +343,7 @@ def verify_preview(project_dir, render_id):
     except (OSError, ValueError, struct.error, OverflowError) as exc:
         for name in ("edited_stem", "untouched", "protected_samples", "reference_mix", "preview_mix", "peaks"):
             checks[name]["status"] = "failed"
-            checks[name]["reason"] = f"Verification could not finish: {exc}"
+            checks[name]["reason"] = f"Verification could not finish: {_safe_reason(exc)}"
 
     try:
         _directory(renders)
@@ -348,7 +359,7 @@ def verify_preview(project_dir, render_id):
         _output_files(manifest_path, project_path, directory, [Path(s["source_path"]) for s in stems])
         checks["bindings"] = {"status": "passed"}
     except (OSError, ValueError) as exc:
-        checks["bindings"] = {"status": "failed", "reason": str(exc)}
+        checks["bindings"] = {"status": "failed", "reason": _safe_reason(exc)}
     return _finish(root, report)
 
 
@@ -369,7 +380,7 @@ def _finish(root, report):
         temporary = None
         return report
     except (OSError, ValueError) as exc:
-        raise VerificationError("REPORT_FAILED", f"Could not publish verification report: {exc}.") from exc
+        raise VerificationError("REPORT_FAILED", "Could not publish the verification report; check project storage.") from exc
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

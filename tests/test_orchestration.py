@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mix_revision.llm import OpenAIResponsesAdapter, ProviderError
 from mix_revision.orchestration import Session, SessionError
 from mix_revision.project import create_project
+from mix_revision.render import RenderError
 from mix_revision.tools import ProjectTools, seconds_to_frame, validate_arguments
 
 
@@ -172,6 +173,66 @@ class OrchestrationTests(unittest.TestCase):
         self.assertTrue((self.project_dir / "renders" / result["render"]["render_id"]).is_dir())
         self.assertEqual([stage for stage, _ in trace], ["call", "result"])
 
+    def test_missing_render_error_has_no_local_paths_in_trace_or_provider_history(self):
+        missing = "00000000-0000-4000-8000-000000000000"
+        adapter = FakeAdapter([[call("missing", "verify_preview", {"project_id": self.project["project_id"], "render_id": missing})],
+                               [message("The render was not found.")]])
+        session = self.session(adapter)
+        session.user_message("Check this render.")
+        session.grant_provider_consent()
+        self.assertTrue(session.run()["ok"])
+        stored = next(e["data"]["result"] for e in session.events() if e["kind"] == "tool_result")
+        sent = json.loads(adapter.requests[1][0][-1]["output"])
+        self.assertEqual(stored["error"]["code"], "RENDER_NOT_FOUND")
+        self.assertEqual(sent, stored)
+        self.assertNotIn(self.root.name, stored["error"]["message"])
+        self.assertNotIn(self.root.name, json.dumps(session.events()))
+        self.assertNotIn(self.root.name, json.dumps(adapter.requests))
+
+    def test_failed_verification_report_does_not_expose_source_path(self):
+        tools = ProjectTools(self.project_dir)
+        tools.confirm(self.edit)
+        rendered = tools.invoke("render_gain_preview", json.dumps(self.edit))
+        render_id = rendered["data"]["render"]["render_id"]
+        self.source.unlink()
+        adapter = FakeAdapter([[call("verify", "verify_preview", {"project_id": self.project["project_id"], "render_id": render_id})],
+                               [message("The source is missing.")]])
+        session = self.session(adapter)
+        session.user_message("Check the render.")
+        session.grant_provider_consent()
+        self.assertTrue(session.run()["ok"])
+        result = json.loads(adapter.requests[1][0][-1]["output"])
+        self.assertEqual(result["error"]["code"], "VERIFICATION_FAILED")
+        self.assertEqual(result["report"]["checks"]["sources"]["status"], "failed")
+        self.assertIn("voice.wav", result["report"]["checks"]["sources"]["reason"])
+        self.assertNotIn(self.root.name, json.dumps(result))
+        self.assertNotIn(self.root.name, json.dumps(session.events()))
+
+    def test_missing_artifact_report_does_not_expose_project_path(self):
+        tools = ProjectTools(self.project_dir)
+        tools.confirm(self.edit)
+        rendered = tools.invoke("render_gain_preview", json.dumps(self.edit))
+        render_id = rendered["data"]["render"]["render_id"]
+        (self.project_dir / "renders" / render_id / "preview.wav").unlink()
+        result = tools.invoke("verify_preview", json.dumps({"project_id": self.project["project_id"], "render_id": render_id}))
+        self.assertEqual(result["error"]["code"], "VERIFICATION_FAILED")
+        self.assertEqual(result["report"]["checks"]["artifacts"]["status"], "failed")
+        self.assertIn("preview.wav", result["report"]["checks"]["artifacts"]["reason"])
+        self.assertNotIn(self.root.name, json.dumps(result))
+
+    def test_render_and_report_errors_do_not_expose_paths(self):
+        from mix_revision.verify import VerificationError
+        tools = ProjectTools(self.project_dir)
+        tools.confirm(self.edit)
+        with patch("mix_revision.tools.render_gain_preview", side_effect=RenderError("RENDER_FAILED", str(self.project_dir))):
+            result = tools.invoke("render_gain_preview", json.dumps(self.edit))
+        self.assertEqual(result["error"]["code"], "RENDER_FAILED")
+        self.assertNotIn(self.root.name, json.dumps(result))
+        with patch("mix_revision.tools.verify_preview", side_effect=VerificationError("REPORT_FAILED", str(self.project_dir))):
+            result = tools.invoke("verify_preview", json.dumps({"project_id": self.project["project_id"], "render_id": "r"}))
+        self.assertEqual(result["error"]["code"], "REPORT_FAILED")
+        self.assertNotIn(self.root.name, json.dumps(result))
+
     def test_confirmed_protected_overlap_still_fails(self):
         self.project["protected_regions"] = [{"stem_id": None, "start_frame": 5, "end_frame": 7}]
         (self.project_dir / "project.json").write_text(json.dumps(self.project), encoding="utf-8")
@@ -209,6 +270,28 @@ class OrchestrationTests(unittest.TestCase):
         result = json.loads(adapter.requests[0][0][-1]["output"])
         self.assertEqual(result["error"]["code"], "INTERRUPTED")
         self.assertFalse((self.project_dir / "renders").exists())
+
+    def test_resume_with_missing_source_gives_clear_error_and_preserves_session(self):
+        adapter = FakeAdapter([])
+        session = self.session(adapter)
+        session.user_message("Keep this conversation.")
+        session_id, db_path = session.session_id, session.path
+        session.close()
+        db_before = db_path.read_bytes()
+        source_bytes = self.source.read_bytes()
+        self.source.unlink()
+        with self.assertRaisesRegex(SessionError, "Restore missing or inaccessible stems"):
+            Session(self.project_dir, adapter, session_id=session_id)
+        self.assertEqual(db_path.read_bytes(), db_before)
+        self.source.write_bytes(source_bytes)
+        resumed = self.session(adapter, session_id=session_id)
+        self.assertTrue(any(e["data"].get("text") == "Keep this conversation." for e in resumed.events()))
+        with patch("mix_revision.orchestration._aliases_source", return_value=True):
+            with self.assertRaisesRegex(SessionError, "must not alias"):
+                Session(self.project_dir, adapter, session_id=session_id)
+        with patch("mix_revision.orchestration._aliases_source", side_effect=PermissionError("source inaccessible")):
+            with self.assertRaisesRegex(SessionError, "Restore missing or inaccessible stems"):
+                Session(self.project_dir, adapter, session_id=session_id)
 
     def test_interrupted_automatic_verification_can_be_retried(self):
         adapter = FakeAdapter([[call("render", "render_gain_preview", self.edit)], [message("Please retry verification.")]])

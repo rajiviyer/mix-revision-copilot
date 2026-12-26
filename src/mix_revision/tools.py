@@ -230,7 +230,8 @@ class ProjectTools:
                              **({"report": verification["report"]} if "report" in verification else {}))
             return ok({"render": render_data, "verification_call": verify_args, "verification": verification}, request_id)
         except RenderError as exc:
-            return error(exc.code, str(exc), "Review the edit and project, then try again.", request_id)
+            message = "Render failed; check the project files and storage." if exc.code == "RENDER_FAILED" else str(exc)
+            return error(exc.code, message, "Review the edit and project, then try again.", request_id)
         except (ValueError, KeyError, TypeError, OSError, OverflowError):
             return error("PROJECT_INVALID", "The project or edit could not be processed.", "Inspect the project and try again.", request_id)
 
@@ -245,4 +246,5 @@ class ProjectTools:
                              "Check the source and artifacts, then verify again.", request_id, report=report)
             return ok(report, request_id)
         except VerificationError as exc:
-            return error(exc.code, str(exc), "Check the render and project storage, then retry verification.", request_id)
+            message = "The selected render could not be opened." if exc.code == "RENDER_NOT_FOUND" else "Verification could not complete."
+            return error(exc.code, message, "Check the render and project storage, then retry verification.", request_id)

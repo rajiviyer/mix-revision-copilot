@@ -69,8 +69,11 @@ class Session:
         else:
             _regular_file(self.path)
             project, _ = self.tools._project()
-            if any(_aliases_source(self.path, Path(stem["source_path"])) for stem in project["stems"]):
-                raise SessionError("Conversation storage must not alias an original source.")
+            try:
+                if any(_aliases_source(self.path, Path(stem["source_path"])) for stem in project["stems"]):
+                    raise SessionError("Conversation storage must not alias an original source.")
+            except OSError as exc:
+                raise SessionError("Cannot check source files. Restore missing or inaccessible stems, then reopen the conversation.") from exc
         self._db = None
         try:
             self._db = sqlite3.connect(str(self.path))
