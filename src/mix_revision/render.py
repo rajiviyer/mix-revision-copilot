@@ -99,7 +99,8 @@ def _require_source_hash(path: Path, expected: str) -> None:
 
 
 def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_id: str,
-                        start_frame: int, end_frame: int, gain_db: float) -> dict:
+                        start_frame: int, end_frame: int, gain_db: float,
+                        expected_project_manifest_sha256: str | None = None) -> dict:
     """Render an already-confirmed edit; a returned render is always unverified."""
     staging = None
     created = []
@@ -107,6 +108,8 @@ def render_gain_preview(project_dir: str | Path, *, project_revision: str, stem_
         root = Path(project_dir).expanduser().resolve(strict=True)
         project_file = root / "project.json"
         project_hash = _hash_file(project_file)
+        if expected_project_manifest_sha256 is not None and project_hash != expected_project_manifest_sha256:
+            raise RenderError("STALE_PROJECT", "The project changed after confirmation; inspect and confirm the edit again.")
         project = json.loads(project_file.read_text(encoding="utf-8"))
         if (not isinstance(project, dict) or type(project.get("schema_version")) is not int
                 or project["schema_version"] != 1 or project.get("alignment_confirmed") is not True):
