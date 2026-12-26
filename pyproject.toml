@@ -5,8 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mix-revision-copilot"
 version = "0.1.0"
-description = "Local project and stem import for Mix Revision Copilot"
+description = "Standalone mix revision assistant"
 requires-python = ">=3.10"
+dependencies = ["sounddevice>=0.5.6,<1"]
+
+[project.gui-scripts]
+mix-revision-copilot = "mix_revision.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

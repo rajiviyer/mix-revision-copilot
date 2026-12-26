@@ -1,19 +1,36 @@
 # Mix Revision Copilot
 
-A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. Project import, regional gain rendering and independent verification are implemented. LLM orchestration and tools are under review; the UI is not implemented yet.
+A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. The first desktop workflow is under independent review.
 
 - [Product contract](docs/product-contract.md)
 - [Architecture and tool contracts](docs/architecture.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [First review task](tasks/0001-product-and-architecture.md)
 
-The first workflow will import aligned producer-supplied stems, apply a requested regional gain change, render a preview, verify its constraints, and compare before and after. The approved design guides each independently reviewed implementation task.
+The first workflow imports aligned producer-supplied stems, applies a requested regional gain change, verifies the preview and compares before and after.
+
+## Run on Windows
+
+Install Python 3.10 or later with Tk support, then run these commands once from the project folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
+
+Open `.venv\Scripts\mix-revision-copilot.exe` to start the desktop application. An OpenAI API key, access to the selected model, and a working audio output device are needed for the complete workflow. Existing renders can be verified locally and compared without a model connection. No API key or real-provider request is required for the automated tests.
+
+1. Select aligned 16-bit or 24-bit PCM WAV stems and a new project location. Add protected regions or explicitly confirm that there are none, and confirm frame-zero alignment.
+2. Connect a model after reviewing the provider disclosure. Choose the stem, start and end times, and gain; review the resolved frames and confirm the exact edit.
+3. Follow the conversation and tool trace. In **Compare**, inspect the individual verification checks, load the verified comparison, and switch between Before and After at the same position. A verified preview can be exported to a new WAV file.
+
+To change an existing project's protection, use **Edit open project's protection in a new project**. This creates a separate project from the original stems and leaves the existing project and its reports intact. The comparison player currently loads up to 512 MiB of combined audio into memory and plays verified copies only. It requires a playback device that supports the project's sample rate. Device processing and latency are outside the file-verification guarantee.
 
 ## Development status
 
-The capabilities are intended to be called by the application UI. Imported sources stay in place; users must confirm that stems share frame-zero alignment. Import currently supports only projects explicitly confirmed to have no protected regions; the renderer also rejects edits intersecting protected intervals in the project manifest. The orchestrator verifies each successful render and retains a report or a retryable unverified render. The UI must recheck report bindings before displaying a passed result as current, and must never derive verification status from model prose. Publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run tests with `python -m unittest discover -s tests -v` on Python 3.10 or later.
+Imported sources stay in place; users confirm that stems share frame-zero alignment. The renderer rejects edits intersecting protected intervals. The orchestrator verifies each successful render and retains a report or a retryable unverified render. The comparison player rechecks report bindings and loads verified copies rather than relying on model prose. Publication requires an atomic non-overwriting rename; if the operating system or filesystem does not support it, choose another location. Run tests with `python -m unittest discover -s tests -v`.
 
-The replaceable adapter includes an OpenAI Responses implementation. The host must obtain user consent after explaining that conversation text, filenames and tool arguments/results may be sent to the provider. Audio stays local. The API key is passed to the adapter in memory, not saved by it; do not enter credentials in the conversation. Conversation and trace records are stored locally in the project's `conversations` directory and can contain sensitive user text and filenames. Full user-facing log export and deletion controls are planned for later tasks. The adapter follows the [OpenAI function calling guide](https://developers.openai.com/api/docs/guides/function-calling) and does not silently truncate history.
+The replaceable adapter includes an OpenAI Responses implementation. The application requests consent before sending conversation text, filenames and tool arguments/results to the provider. Audio stays local. The API key is kept in memory, not saved by the adapter; do not enter credentials in the conversation. Conversation and trace records are stored locally in the project's `conversations` directory; offline verification traces are stored separately in `local-verifications`. They can contain sensitive user text and filenames. Full user-facing log export and deletion controls are planned for later tasks. The adapter follows the [OpenAI function calling guide](https://developers.openai.com/api/docs/guides/function-calling) and does not silently truncate history.
 
 ## Tool examples
 
@@ -23,4 +40,4 @@ The replaceable adapter includes an OpenAI Responses implementation. The host mu
 | “Turn the vocal down 2 dB from 12 to 18 seconds.” | The application converts seconds to frames and displays the resolved edit; after the user confirms it, `render_gain_preview` receives the frame bounds. |
 | “Check that the preview respects the edit and protected regions.” | `verify_preview` |
 
-These are capability interfaces for the future application, not CLI commands. Each tool has a strict schema and returns an error with a remedy. The host confirms the resolved edit through a separate trusted action; the model cannot approve it. See the architecture for arguments, results, and errors.
+Each tool has a strict schema and returns an error with a remedy. The application confirms the resolved edit through a separate trusted action; the model cannot approve it. See the architecture for arguments, results, and errors.

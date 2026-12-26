@@ -38,7 +38,7 @@ class Session:
     """One locally persisted conversation. The host is responsible for the user interface."""
 
     def __init__(self, project_dir, adapter, *, session_id=None, max_model_calls=8, max_tool_calls=16,
-                 max_history_bytes=4_000_000):
+                 max_history_bytes=4_000_000, event_observer=None, local_only=False):
         self.tools = ProjectTools(project_dir)
         self.adapter = adapter
         if (not isinstance(getattr(adapter, "provider", None), str) or not adapter.provider or
@@ -50,7 +50,8 @@ class Session:
         self.max_model_calls, self.max_tool_calls, self.max_history_bytes = max_model_calls, max_tool_calls, max_history_bytes
         self._consent = False
         self._lock = threading.Lock()
-        folder = self.tools.root / "conversations"
+        self._event_observer = event_observer
+        folder = self.tools.root / ("local-verifications" if local_only else "conversations")
         folder.mkdir(exist_ok=True)
         _directory(folder)
         create = session_id is None
@@ -103,10 +104,17 @@ class Session:
         self._db.close()
 
     def _append_many(self, records):
+        rows = [(str(uuid.uuid4()), _utc(), kind, _json(payload), _json(item) if item is not None else None)
+                for kind, payload, item in records]
         with self._db:
             self._db.executemany("INSERT INTO events (id, timestamp, kind, payload, item) VALUES (?, ?, ?, ?, ?)",
-                [(str(uuid.uuid4()), _utc(), kind, _json(payload), _json(item) if item is not None else None)
-                 for kind, payload, item in records])
+                                 rows)
+        if self._event_observer:
+            for event_id, timestamp, kind, payload, _ in rows:
+                try:
+                    self._event_observer({"id": event_id, "timestamp": timestamp, "kind": kind, "data": json.loads(payload)})
+                except Exception:
+                    pass  # A display failure must not change a persisted tool result.
 
     def _append(self, kind, payload, item=None):
         self._append_many([(kind, payload, item)])
@@ -133,15 +141,30 @@ class Session:
         self.tools.clear_confirmation()
         self._append("user", {"text": text}, {"role": "user", "content": text})
 
-    def confirm_edit(self, args):
+    def confirm_edit(self, args, *, expected_project_sha256=None):
         """Host calls only after the user confirms the exact displayed edit."""
-        confirmed = self.tools.confirm(args)
+        confirmed = self.tools.confirm(args, expected_project_sha256=expected_project_sha256)
         text = "The user confirmed this exact edit in the application: " + _json(confirmed)
         try:
             self._append("user_confirmation", {"edit": confirmed}, {"role": "user", "content": text})
         except BaseException:
             self.tools.clear_confirmation()
             raise
+
+    def verify_from_ui(self, render_id):
+        """Record a user-requested verification and include its result in future model history."""
+        if not self._lock.acquire(blocking=False):
+            raise SessionError("This conversation is already running.")
+        try:
+            args = {"project_id": self.tools.project_id, "render_id": render_id}
+            self._append("user_tool_call", {"name": "verify_preview", "arguments": args})
+            result = self.tools.invoke("verify_preview", _json(args))
+            data = {"name": "verify_preview", "arguments": args, "result": result}
+            self._append("user_tool_result", data,
+                         {"role": "developer", "content": "The application ran this user-requested tool: " + _json(data)})
+            return result
+        finally:
+            self._lock.release()
 
     def _result(self, call_id, result):
         self._append("tool_result", {"call_id": call_id, "result": result},
