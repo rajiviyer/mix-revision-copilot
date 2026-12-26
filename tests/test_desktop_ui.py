@@ -33,7 +33,8 @@ class FakeAdapter:
             prefix = "The user confirmed this exact edit in the application: "
             confirmed = next(item["content"] for item in reversed(history)
                              if item.get("role") == "user" and item.get("content", "").startswith(prefix))
-            return [{"type": "function_call", "call_id": "edit-1", "name": "render_gain_preview",
+            name = "render_eq_preview" if "frequency_hz" in json.loads(confirmed[len(prefix):]) else "render_gain_preview"
+            return [{"type": "function_call", "call_id": "edit-1", "name": name,
                      "arguments": confirmed[len(prefix):]}]
         return [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Preview ready."}]}]
 
@@ -62,6 +63,7 @@ class DesktopUITests(unittest.TestCase):
     def close_app(self):
         self.app._close()
         self.app.executor.shutdown(wait=True)
+        self.app.wave_executor.shutdown(wait=True)
 
     def wait_for(self, condition):
         deadline = time.monotonic() + 15
@@ -227,6 +229,44 @@ class DesktopUITests(unittest.TestCase):
         self.assertEqual(self.app.project["protected_regions"], [])
         self.assertEqual((original_project / "project.json").read_bytes(), original_manifest)
         self.assertEqual(self.errors, [])
+
+    def test_waveform_selection_and_eq_workflow(self):
+        folder = self.root / "eq-project"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project))
+        self.wait_for(lambda: self.app._wave_data is not None and not self.app.busy)
+        self.assertEqual(self.app._wave_data["stem_id"], project["stems"][0]["id"])
+        class Canvas:
+            def winfo_width(self): return 324
+        # Exercise the same frame mapping used by dragging without relying on window geometry.
+        self.assertEqual(self.app._frame_at(Canvas(), 32), 2)
+        self.assertEqual(self.app._frame_at(Canvas(), 162), 15)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", FakeAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.app.edit_mode.set("Tone / EQ"); self.app._mode_changed()
+            self.app.edit_start.set("0.002"); self.app.edit_end.set("0.015")
+            self.app.edit_gain.set("-6"); self.app.eq_frequency.set("125")
+            self.app._review_render()
+            self.wait_for(lambda: not self.app.busy and self.app.report is not None and bool(self.app.render_ids))
+        self.assertEqual(self.app.report["status"], "passed")
+        self.assertEqual(self.app.report["edit"]["frequency_hz"], 125)
+        self.assertIn("render_eq_preview", self.app.trace.get("1.0", "end"))
+        self.app._load_comparison()
+        self.wait_for(lambda: not self.app.busy and self.app.player is not None)
+        self.assertEqual(self.app.player.buffer.frames, 30)
+        self.assertEqual(self.errors, [])
+
+    def test_stale_waveform_result_is_discarded(self):
+        self.app._wave_generation = 2
+        current = {"stem_id": "current", "frames": 1, "sample_rate": 1000, "peaks": [(0, 0)]}
+        stale = dict(current, stem_id="stale")
+        self.app.messages.put(("waveform", 2, current, None))
+        self.app.messages.put(("waveform", 1, stale, None))
+        self.wait_for(lambda: self.app._wave_data is not None)
+        self.assertEqual(self.app._wave_data["stem_id"], "current")
 
 
 if __name__ == "__main__":
