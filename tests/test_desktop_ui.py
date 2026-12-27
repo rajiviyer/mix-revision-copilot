@@ -133,6 +133,13 @@ class DesktopUITests(unittest.TestCase):
             self.assertEqual(dict(db.execute("SELECT key, value FROM metadata"))["provider"], "local")
             kinds = [row[0] for row in db.execute("SELECT kind FROM events ORDER BY sequence")]
         self.assertEqual(kinds[-2:], ["user_tool_call", "user_tool_result"])
+        exported = self.root / "offline-check.json"
+        with patch("mix_revision.desktop.filedialog.askopenfilename", return_value=str(logs[0])), \
+             patch("mix_revision.desktop.filedialog.asksaveasfilename", return_value=str(exported)), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._export_log("local-verifications")
+            self.wait_for(lambda: not self.app.busy and exported.exists())
+        self.assertEqual(json.loads(exported.read_text(encoding="utf-8"))["category"], "local-verifications")
         self.assertFalse((folder / "conversations").exists())
         self.assertEqual(self.errors, [])
 
@@ -317,6 +324,7 @@ class DesktopUITests(unittest.TestCase):
             self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
             self.app._ask()
             self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.trace.get("1.0", "end"))
+            self.app.prompt.insert("1.0", "From 0.002 to 0.015 seconds")
             self.app._ask()
             self.assertTrue(started.wait(5))
             self.app.edit_gain.set("-9")
@@ -370,6 +378,56 @@ class DesktopUITests(unittest.TestCase):
         self.assertNotIn("Proposal ready", self.app.status.get())
         self.app._run_done({"ok": True, "proposal_discarded": True}, refresh=False)
         self.assertIn("earlier one was discarded", self.app.status.get())
+
+    def test_readable_chat_activity_resume_and_disconnected_export(self):
+        folder = self.root / "chat"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", RevisionAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            session_id = self.app.conversation.get()
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "Make the vocal quieter")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.chat.get("1.0", "end"))
+            chat = self.app.chat.get("1.0", "end")
+            self.assertIn("Make the vocal quieter", chat)
+            self.assertIn("Checking the project", chat)
+            self.assertNotIn("Application context", chat)
+            self.assertNotIn('"call_id"', chat)
+            self.assertIn("TOOL CALL", self.app.trace.get("1.0", "end"))
+            self.assertFalse(self.app._activity_visible)
+            self.app._toggle_activity(); self.assertTrue(self.app._activity_visible)
+            self.app._toggle_activity(); self.assertFalse(self.app._activity_visible)
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            self.app.api_key.set("test-key")
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.assertEqual(self.app.conversation.get(), session_id)
+            self.assertIn("Which time range", self.app.chat.get("1.0", "end"))
+            self.assertNotIn("Application context", self.app.chat.get("1.0", "end"))
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            target = self.root / "export.json"
+            with patch("mix_revision.desktop.filedialog.asksaveasfilename", return_value=str(target)):
+                self.app._export_log()
+                self.wait_for(lambda: not self.app.busy and target.exists())
+        document = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(document["metadata"]["session_id"], session_id)
+        self.assertTrue(any(item["kind"] == "tool_call" for item in document["events"]))
+        self.assertEqual(self.errors, [])
+
+    def test_export_disclosure_cancellation_leaves_no_file(self):
+        folder = self.root / "cancel"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        self.app.conversation.set("a-saved-session")
+        with patch("mix_revision.desktop.messagebox.askyesno", return_value=False) as disclosure, \
+             patch("mix_revision.desktop.filedialog.asksaveasfilename") as chooser:
+            self.app._export_log()
+        self.assertIn("not automatically redacted", disclosure.call_args.args[1])
+        chooser.assert_not_called()
 
 
 if __name__ == "__main__":
