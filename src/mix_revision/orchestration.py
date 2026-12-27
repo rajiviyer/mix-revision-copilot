@@ -210,7 +210,8 @@ class Session:
                 history = self._history()
                 if len(_json(history).encode("utf-8")) > self.max_history_bytes:
                     return self._stop("HISTORY_LIMIT", "The complete conversation exceeds the configured history limit.",
-                                      "Start a new conversation; no history was removed.")
+                                      "Start a new conversation; no history was removed.",
+                                      proposal=proposal, proposal_discarded=proposal_discarded)
                 try:
                     output = self.adapter.complete(history, TOOL_DEFINITIONS)
                     if not isinstance(output, list) or not output:
@@ -228,12 +229,15 @@ class Session:
                             seen.add(call_id)
                     _json(output)
                 except ProviderError as exc:
-                    return self._stop(exc.code, str(exc), exc.remedy)
+                    return self._stop(exc.code, str(exc), exc.remedy,
+                                      proposal=proposal, proposal_discarded=proposal_discarded)
                 except (ValueError, TypeError, OverflowError):
-                    return self._stop("PROVIDER_INCOMPLETE", "The model returned invalid output.", "Retry the request.")
+                    return self._stop("PROVIDER_INCOMPLETE", "The model returned invalid output.", "Retry the request.",
+                                      proposal=proposal, proposal_discarded=proposal_discarded)
                 except Exception:
                     return self._stop("PROVIDER_ERROR", "The model provider could not complete the request.",
-                                      "Check provider configuration and connectivity, then retry.")
+                                      "Check provider configuration and connectivity, then retry.",
+                                      proposal=proposal, proposal_discarded=proposal_discarded)
                 records = []
                 for item in output:
                     if item["type"] == "function_call":

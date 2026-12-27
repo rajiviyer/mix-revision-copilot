@@ -179,6 +179,46 @@ class OrchestrationTests(unittest.TestCase):
         self.assertTrue(result["proposal_discarded"])
         self.assertNotIn("proposal", result)
 
+    def test_proposal_and_discard_state_survive_provider_and_history_stops(self):
+        args = {"project_id": self.project["project_id"], "stem_id": self.edit["stem_id"],
+                "start_seconds": "0.002", "end_seconds": "0.015", "gain_db": -2}
+        stops = (
+            ("provider error", ProviderError("PROVIDER_ERROR", "Unavailable", "Retry"), "PROVIDER_ERROR"),
+            ("provider history", ProviderError("HISTORY_LIMIT", "Too long", "Retry"), "HISTORY_LIMIT"),
+            ("incomplete", [], "PROVIDER_INCOMPLETE"),
+            ("invalid serialization", ValueError("bad output"), "PROVIDER_INCOMPLETE"),
+            ("unexpected error", RuntimeError("unavailable"), "PROVIDER_ERROR"),
+            ("local history", None, "HISTORY_LIMIT"),
+        )
+        for label, failure, code in stops:
+            for discarded in (False, True):
+                with self.subTest(stop=label, later_proposal_failed=discarded):
+                    outputs = [[call("good", "propose_gain_edit", args)]]
+                    if discarded:
+                        outputs.append([call("bad", "propose_gain_edit", dict(args, end_seconds="999"))])
+                    if failure is not None:
+                        outputs.append(failure)
+                    adapter = FakeAdapter(outputs)
+                    session = self.session(adapter)
+                    session.grant_provider_consent(); session.user_message("Change the vocal")
+                    invoke = session.tools.invoke
+                    def limit_after_proposal(name, raw, **kwargs):
+                        result = invoke(name, raw, **kwargs)
+                        if failure is None and name == "propose_gain_edit" and result["ok"] != discarded:
+                            session.max_history_bytes = 1
+                        return result
+                    with patch.object(session.tools, "invoke", side_effect=limit_after_proposal):
+                        result = session.run()
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(result["error"]["code"], code)
+                    if discarded:
+                        self.assertTrue(result["proposal_discarded"])
+                        self.assertNotIn("proposal", result)
+                    else:
+                        self.assertEqual(result["proposal"]["edit"]["start_frame"], 2)
+                        self.assertNotIn("proposal_discarded", result)
+                    self.assertFalse((self.project_dir / "renders").exists())
+
     def test_schema_rejects_unknown_paths_nonfinite_and_bad_types(self):
         for raw in ('{"project_id":"x","path":"/secret"}', '{"project_id":true}',
                     '{"project_id":"x","project_id":"y"}', '{"project_id": NaN}', '[]'):
