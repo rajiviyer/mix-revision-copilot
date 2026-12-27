@@ -231,6 +231,50 @@ class DesktopUITests(unittest.TestCase):
         self.assertIn("Preview checks did not pass for render example.", chat)
         self.assertNotIn("checks passed", chat)
 
+    def test_agent_verification_result_in_live_and_resumed_chat(self):
+        _, renders = self.open_project_with_renders()
+        project_id = self.app.project["project_id"]
+        render_id = renders[0]["render_id"]
+        class VerifyAdapter:
+            provider = "fake"
+            def __init__(inner, *, api_key, model):
+                inner.model = model
+                inner.calls = 0
+            def complete(inner, history, tools):
+                inner.calls += 1
+                if history[-1].get("type") == "function_call_output":
+                    return [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}]
+                user = next(item["content"] for item in reversed(history) if item.get("role") == "user")
+                selected = "invalid-render" if "invalid" in user else render_id
+                return [{"type": "function_call", "call_id": f"verify-{inner.calls}", "name": "verify_preview",
+                         "arguments": json.dumps({"project_id": project_id, "render_id": selected})}]
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", VerifyAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "Check this preview")
+            self.app._ask()
+            expected = f"Preview checks passed for render {render_id}."
+            self.wait_for(lambda: not self.app.busy and expected in self.app.chat.get("1.0", "end"))
+            self.app.prompt.insert("1.0", "Check invalid render")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "The selected render could not be opened." in self.app.chat.get("1.0", "end"))
+            self.assertEqual(self.app.chat.get("1.0", "end").count(expected), 1)
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            self.app.api_key.set("test-key"); self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+        chat = self.app.chat.get("1.0", "end")
+        self.assertEqual(chat.count(expected), 1)
+        self.assertIn("The selected render could not be opened.", chat)
+        self.assertIn("TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertEqual(self.errors, [])
+
+    def test_other_tool_results_are_not_reported_as_verification(self):
+        self.app._event({"kind": "tool_call", "data": {"call_id": "inspect", "name": "inspect_project", "arguments": "{}"}})
+        self.app._event({"kind": "tool_result", "data": {"call_id": "inspect", "result": {"ok": True, "data": {"status": "passed"}}}})
+        self.assertNotIn("Preview checks passed", self.app.chat.get("1.0", "end"))
+
     def test_failed_comparison_load_does_not_leave_checking_status(self):
         _, _ = self.open_project_with_renders()
         self.app._verify_selected()

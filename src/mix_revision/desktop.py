@@ -57,6 +57,7 @@ class MixRevisionApp(tk.Tk):
         self._seeking = False
         self._selection_version = 0
         self._render_generation = None
+        self._pending_tool_calls = {}
         self._build_style()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -292,6 +293,7 @@ class MixRevisionApp(tk.Tk):
             self.activity_button.configure(text="Show agent activity ▾")
 
     def _clear_conversation_views(self):
+        self._pending_tool_calls.clear()
         for widget in (self.trace, self.chat):
             widget.configure(state="normal"); widget.delete("1.0", "end"); widget.configure(state="disabled")
 
@@ -396,16 +398,21 @@ class MixRevisionApp(tk.Tk):
             labels = {"inspect_project": "Checking the project…", "propose_gain_edit": "Preparing an edit proposal…",
                       "render_gain_preview": "Rendering the preview…", "verify_preview": "Checking the preview…"}
             name = data.get("name")
+            if kind == "tool_call" and isinstance(data.get("call_id"), str):
+                self._pending_tool_calls[data["call_id"]] = name
             if name in labels: self._chat_line("ACTIVITY", labels[name], "activity")
         elif kind in ("tool_result", "user_tool_result"):
             result = data.get("result", {})
+            name = (self._pending_tool_calls.pop(data.get("call_id"), None)
+                    if kind == "tool_result" else data.get("name"))
             if isinstance(result, dict) and not result.get("ok", False):
                 detail = result.get("error", {})
                 if isinstance(detail, dict):
                     self._chat_line("ACTIVITY", str(detail.get("message", "An action could not be completed.")), "activity")
-            elif kind == "user_tool_result" and data.get("name") == "verify_preview" and isinstance(result, dict):
+            elif name == "verify_preview" and isinstance(result, dict):
                 report = result.get("data")
-                render_id = data.get("arguments", {}).get("render_id", "")
+                render_id = (data.get("arguments", {}).get("render_id", "") if kind == "user_tool_result"
+                             else report.get("render_id", "") if isinstance(report, dict) else "")
                 label = f" for render {render_id}" if isinstance(render_id, str) and render_id else ""
                 passed = isinstance(report, dict) and report.get("status") == "passed"
                 self._chat_line("ACTIVITY", f"Preview checks passed{label}." if passed
