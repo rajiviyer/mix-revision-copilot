@@ -19,6 +19,10 @@ def _schema(properties):
 
 SCHEMAS = {
     "inspect_project": _schema({"project_id": {"type": "string"}}),
+    "propose_gain_edit": _schema({
+        "project_id": {"type": "string"}, "stem_id": {"type": "string"},
+        "start_seconds": {"type": "string"}, "end_seconds": {"type": "string"},
+        "gain_db": {"type": "number"}}),
     "render_gain_preview": _schema({
         "project_id": {"type": "string"}, "project_revision": {"type": "string"},
         "stem_id": {"type": "string"}, "start_frame": {"type": "integer"},
@@ -28,6 +32,7 @@ SCHEMAS = {
 
 DESCRIPTIONS = {
     "inspect_project": "Inspect the active project's stems, protection and source integrity.",
+    "propose_gain_edit": "Prepare a regional gain proposal using decimal seconds and a stem ID from inspection. This does not authorize or render an edit. Ask the user when the stem or time range is unclear; a suggested gain must be presented for review.",
     "render_gain_preview": "Render a single confirmed regional gain edit in integer frames; verification runs automatically.",
     "verify_preview": "Independently verify an existing render; return the complete report on failure.",
 }
@@ -205,6 +210,20 @@ class ProjectTools:
                            "renders": self._renders()}, request_id)
             if name == "verify_preview":
                 return self._verify(args["render_id"], request_id)
+            if name == "propose_gain_edit":
+                # Shared validation also checks the full protected interval and fade length.
+                from .desktop_logic import resolved_edit
+                try:
+                    edit = resolved_edit(project, args["stem_id"], args["start_seconds"],
+                                         args["end_seconds"], str(args["gain_db"]))
+                except (ValueError, KeyError, TypeError) as exc:
+                    return error("INVALID_PROPOSAL", str(exc),
+                                 "Choose a valid stem, time range and gain outside protected regions.", request_id)
+                if _hash_file(self.root / "project.json") != manifest_hash:
+                    return error("STALE_PROJECT", "The project changed while preparing the proposal.",
+                                 "Inspect the project again.", request_id)
+                return ok({"proposal_type": "regional_gain", "edit": edit,
+                           "start_seconds": args["start_seconds"], "end_seconds": args["end_seconds"]}, request_id)
             digest = _parameter_digest(self.project_id, args["project_revision"], args["stem_id"],
                                        args["start_frame"], args["end_frame"], float(args["gain_db"]))
             if self._confirmation != (digest, manifest_hash):

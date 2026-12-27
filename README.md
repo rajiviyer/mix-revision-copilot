@@ -21,7 +21,7 @@ python -m venv .venv
 Open `.venv\Scripts\mix-revision-copilot.exe` to start the desktop application. An OpenAI API key, access to the selected model, and a working audio output device are needed for the complete workflow. Existing renders can be verified locally and compared without a model connection. No API key or real-provider request is required for the automated tests.
 
 1. Select aligned 16-bit or 24-bit PCM WAV stems and a new project location. Add protected regions or explicitly confirm that there are none, and confirm frame-zero alignment.
-2. Connect a model after reviewing the provider disclosure. Choose the stem, start and end times, and gain; review the resolved frames and confirm the exact edit.
+2. Connect a model after reviewing the provider disclosure. Describe a revision, for example “Turn voice.wav down 2 dB from 12 to 18 seconds”, and select **Send request / answer**. If the agent asks a question, replace the message with your answer and send it. Review or adjust the proposed stem, times and gain, then select **Review & render** and confirm the exact edit. You can also enter the settings manually.
 3. Follow the conversation and tool trace. In **Compare**, inspect the individual verification checks, load the verified comparison, and switch between Before and After at the same position. A verified preview can be exported to a new WAV file.
 
 To change an existing project's protection, use **Edit open project's protection in a new project**. This creates a separate project from the original stems and leaves the existing project and its reports intact. The comparison player currently loads up to 512 MiB of combined audio into memory and plays verified copies only. It requires a playback device that supports the project's sample rate. Device processing and latency are outside the file-verification guarantee.
@@ -37,7 +37,10 @@ The replaceable adapter includes an OpenAI Responses implementation. The applica
 | Example request | Tool |
 | --- | --- |
 | “What stems and protected regions are in this project?” | `inspect_project` |
+| “Turn voice.wav down 2 dB from 12 to 18 seconds.” | `inspect_project`, then `propose_gain_edit` prepares editable settings without rendering. |
 | “Turn the vocal down 2 dB from 12 to 18 seconds.” | The application converts seconds to frames and displays the resolved edit; after the user confirms it, `render_gain_preview` receives the frame bounds. |
 | “Check that the preview respects the edit and protected regions.” | `verify_preview` |
 
 Each tool has a strict schema and returns an error with a remedy. The application confirms the resolved edit through a separate trusted action; the model cannot approve it. See the architecture for arguments, results, and errors.
+
+The agent cannot hear or analyze the audio, identify unmarked sections, or know which creative change sounds best. It should ask when the stem or time range is unclear; check any suggested gain before approving it. A proposal alone never renders a preview.

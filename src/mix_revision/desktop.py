@@ -173,7 +173,7 @@ class MixRevisionApp(tk.Tk):
     def _build_edit(self):
         frame = self.edit_tab
         ttk.Label(frame, text="Describe the revision", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(frame, text="Your chosen times are resolved to frames before you confirm.", style="Muted.TLabel").pack(anchor="w", pady=(4, 14))
+        ttk.Label(frame, text="Send a request, answer any questions, then review the proposed settings.", style="Muted.TLabel").pack(anchor="w", pady=(4, 14))
         creds = ttk.Frame(frame, style="Card.TFrame", padding=12); creds.pack(fill="x", pady=(0, 16))
         ttk.Label(creds, text="MODEL CONNECTION", style="Card.TLabel", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
         ttk.Label(creds, text="OpenAI API key", style="Card.TLabel").grid(row=1, column=0, sticky="w")
@@ -205,12 +205,12 @@ class MixRevisionApp(tk.Tk):
         ttk.Label(frame, text="Describe your request", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(16, 6))
         self.prompt = tk.Text(frame, height=4, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", padx=8, pady=8, font=("Segoe UI", 10))
         self.prompt.pack(fill="x")
-        self.prompt.insert("1.0", "Please apply this regional gain change and verify the preview.")
+        self.prompt.insert("1.0", "Make the vocal quieter in the selected section.")
         row = ttk.Frame(frame); row.pack(fill="x", pady=16)
+        ttk.Button(row, text="Send request / answer", command=self._ask).pack(side="left")
         self.render_button = ttk.Button(row, text="Review & render", style="Accent.TButton", command=self._review_render)
-        self.render_button.pack(side="left")
-        ttk.Button(row, text="Ask without rendering", command=self._ask).pack(side="left", padx=8)
-        ttk.Label(frame, text="Model text alone never marks a preview verified. Review the check results in Compare.",
+        self.render_button.pack(side="left", padx=8)
+        ttk.Label(frame, text="Check and adjust the proposal before rendering. The agent cannot hear your audio.",
                   style="Muted.TLabel", wraplength=700).pack(anchor="w")
 
     def _build_compare(self):
@@ -518,18 +518,56 @@ class MixRevisionApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Conversation", str(exc), parent=self); return
         self._render_generation = None
+        root, project = self.project_dir, self.project
+        form_state = (self.edit_stem_combo.current(), self.edit_start.get(), self.edit_end.get(), self.edit_gain.get())
         def run():
-            self.session.user_message(prompt)
+            context = ("\nApplication context: active project_id is " + json.dumps(project["project_id"]) +
+                       ". Inspect the project before proposing a regional gain edit with propose_gain_edit. "
+                       "Ask if stem or time range is unclear. You cannot hear audio or identify song sections. "
+                       "Present any suggested gain as a suggestion for user review; never render without confirmation.")
+            self.session.user_message(prompt + context)
             return self.session.run()
-        self._work("Asking the model…", run, self._run_done)
+        def done(result):
+            proposal_applied = False
+            refresh = True
+            if result.get("proposal"):
+                try:
+                    if self.project_dir != root or self.project != project or ProjectTools(root)._project()[0] != project:
+                        raise ValueError("Project changed. Reopen it and request a new proposal.")
+                    if form_state != (self.edit_stem_combo.current(), self.edit_start.get(), self.edit_end.get(), self.edit_gain.get()):
+                        raise ValueError("Edit settings changed while the agent was working. Send your request again.")
+                    proposal = result["proposal"]
+                    edit = proposal["edit"]
+                    checked = resolved_edit(project, edit["stem_id"], proposal["start_seconds"],
+                                            proposal["end_seconds"], str(edit["gain_db"]))
+                    if edit != checked:
+                        raise ValueError("Proposal no longer matches the project. Request it again.")
+                    index = next(i for i, stem in enumerate(project["stems"]) if stem["id"] == edit["stem_id"])
+                    self.edit_stem_combo.current(index)
+                    self.edit_start.set(proposal["start_seconds"]); self.edit_end.set(proposal["end_seconds"])
+                    self.edit_gain.set(str(edit["gain_db"]))
+                    proposal_applied = True
+                except OSError:
+                    result = {"ok": False, "error": {"message": "The project is unavailable.", "remedy": "Reopen the project and request the edit again."}}
+                    refresh = False
+                except (ValueError, KeyError, TypeError, StopIteration) as exc:
+                    result = {"ok": False, "error": {"message": str(exc), "remedy": ""}}
+            self._run_done(result, proposal_applied=proposal_applied, refresh=refresh)
+        self._work("Asking the model…", run, done)
 
-    def _run_done(self, result):
+    def _run_done(self, result, *, proposal_applied=False, refresh=True):
         self._render_generation = None
         if not result.get("ok"):
-            self.status.set(result["error"]["message"] + " " + result["error"]["remedy"])
+            extra = " A proposal is available to review." if proposal_applied else ""
+            if result.get("proposal_discarded"):
+                extra = " A later proposal failed; check the trace and try again."
+            self.status.set(result["error"]["message"] + " " + result["error"]["remedy"] + extra)
+        elif result.get("proposal_discarded"):
+            self.status.set("A later proposal failed, so the earlier one was discarded. Check the trace and try again.")
         else:
-            self.status.set("Model response complete. Review the trace and verification checks.")
-        self._refresh_renders()
+            self.status.set("Proposal ready. Check the settings and select Review & render." if proposal_applied
+                            else "Model response complete. Read the trace for any questions or results.")
+        if refresh: self._refresh_renders()
 
     def _refresh_renders(self):
         if not self.project_dir: return
