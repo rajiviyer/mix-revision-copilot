@@ -127,6 +127,7 @@ class DesktopUITests(unittest.TestCase):
             self.wait_for(lambda: not self.app.busy and self.app.report is not None)
         self.assertEqual(self.app.report["render_id"], renders[0]["render_id"])
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {renders[0]['render_id']}.", self.app.chat.get("1.0", "end"))
         logs = list((folder / "local-verifications").glob("*.sqlite3"))
         self.assertEqual(len(logs), 1)
         with closing(sqlite3.connect(str(logs[0]))) as db:
@@ -208,6 +209,7 @@ class DesktopUITests(unittest.TestCase):
         self.assertIsNone(self.app.report)
         self.assertIn("UNVERIFIED", self.app.verify_status.get())
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {renders[0]['render_id']}.", self.app.chat.get("1.0", "end"))
         self.assertEqual(self.errors, [])
 
     def test_automatic_verification_does_not_replace_new_selection(self):
@@ -220,6 +222,14 @@ class DesktopUITests(unittest.TestCase):
         self.assertIsNone(self.app.report)
         self.assertIn("UNVERIFIED", self.app.verify_status.get())
         self.assertIn("AUTOMATIC VERIFICATION RESULT", self.app.trace.get("1.0", "end"))
+
+    def test_unsuccessful_manual_check_is_not_reported_as_passed(self):
+        self.app._event({"kind": "user_tool_result", "data": {"name": "verify_preview",
+                         "arguments": {"render_id": "example"},
+                         "result": {"ok": True, "data": {"status": "failed"}}}})
+        chat = self.app.chat.get("1.0", "end")
+        self.assertIn("Preview checks did not pass for render example.", chat)
+        self.assertNotIn("checks passed", chat)
 
     def test_failed_comparison_load_does_not_leave_checking_status(self):
         _, _ = self.open_project_with_renders()
@@ -256,6 +266,7 @@ class DesktopUITests(unittest.TestCase):
         self.app._verify_selected()
         self.wait_for(lambda: not self.app.busy and self.app.report is not None)
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {self.app.report['render_id']}.", self.app.chat.get("1.0", "end"))
         self.app._load_comparison()
         self.wait_for(lambda: not self.app.busy and self.app.player is not None)
         self.assertIn("VERIFIED COPY", self.app.verify_status.get())

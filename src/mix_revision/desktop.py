@@ -403,6 +403,13 @@ class MixRevisionApp(tk.Tk):
                 detail = result.get("error", {})
                 if isinstance(detail, dict):
                     self._chat_line("ACTIVITY", str(detail.get("message", "An action could not be completed.")), "activity")
+            elif kind == "user_tool_result" and data.get("name") == "verify_preview" and isinstance(result, dict):
+                report = result.get("data")
+                render_id = data.get("arguments", {}).get("render_id", "")
+                label = f" for render {render_id}" if isinstance(render_id, str) and render_id else ""
+                passed = isinstance(report, dict) and report.get("status") == "passed"
+                self._chat_line("ACTIVITY", f"Preview checks passed{label}." if passed
+                                else f"Preview checks did not pass{label}. See agent activity for details.", "activity")
         elif kind == "automatic_verification_result":
             verification = data.get("data", {})
             passed = verification.get("ok") and verification.get("data", {}).get("status") == "passed"
