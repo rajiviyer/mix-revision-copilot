@@ -231,6 +231,164 @@ class DesktopUITests(unittest.TestCase):
         self.assertIn("Preview checks did not pass for render example.", chat)
         self.assertNotIn("checks passed", chat)
 
+    def test_activity_panel_has_space_and_resizable_divider(self):
+        # Keep the test window outside the normal desktop while Tk computes layout.
+        self.app.geometry("1200x760+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._trace("TEST", {"example": "keep this"})
+        self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "draft")
+        self.app._toggle_activity(); self.app.update()
+        self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+        self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
+        self.assertTrue(self.app.prompt.winfo_ismapped())
+        height = self.app.conversation_split.winfo_height()
+        self.app.conversation_split.sash_place(0, 0, round(height * 0.45))
+        self.app.update()
+        moved = self.app.conversation_split.sash_coord(0)[1]
+        self.app._toggle_activity(); self.app.update()
+        self.assertFalse(self.app.activity_frame.winfo_ismapped())
+        self.app._toggle_activity(); self.app.update()
+        restored = self.app.conversation_split.sash_coord(0)[1] / self.app.conversation_split.winfo_height()
+        self.assertLessEqual(abs(restored - moved / height), 0.04)
+        self.assertIn("keep this", self.app.trace.get("1.0", "end"))
+        self.assertEqual(self.app.prompt.get("1.0", "end").strip(), "draft")
+
+    def test_composer_remains_visible_with_activity_in_short_windows(self):
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._toggle_activity(); self.app.update()
+        # Simulate the smaller minimum used when the display itself is small.
+        self.app.minsize(600, 500)
+        for width, height in ((1100, 700), (1280, 720), (720, 500), (1100, 700)):
+            with self.subTest(width=width, height=height):
+                self.app.geometry(f"{width}x{height}+3000+10")
+                self.app.update()
+                right = self.app.prompt.master.master
+                bounds = (right.winfo_rootx(), right.winfo_rooty(),
+                          right.winfo_rootx() + right.winfo_width(), right.winfo_rooty() + right.winfo_height())
+                for widget in (self.app.prompt, self.app.send_button, self.app.activity_button):
+                    self.assertTrue(widget.winfo_ismapped())
+                    self.assertGreaterEqual(widget.winfo_rootx(), bounds[0])
+                    self.assertGreaterEqual(widget.winfo_rooty(), bounds[1])
+                    self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(), bounds[2])
+                    self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), bounds[3])
+                self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
+                self.assertTrue(self.app.trace.winfo_ismapped())
+                self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+
+    def test_required_confirmations_wrap_in_narrow_project_pane(self):
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app.workspace_split.sashpos(0, 300)
+        self.app.update()
+        checks = ((self.app.alignment_check, "I confirm every stem begins at the same timeline frame zero"),
+                  (self.app.no_protection_check, "I confirm there are no protected regions"))
+        for check, expected in checks:
+            with self.subTest(text=expected):
+                self.assertEqual(check.cget("text"), expected)
+                self.assertLessEqual(check.winfo_reqwidth(), check.winfo_width())
+                self.assertLessEqual(check.winfo_reqheight(), check.winfo_height())
+                self.assertLess(int(check.cget("wraplength")), check.winfo_width())
+        self.app.aligned.set(False); self.app.alignment_check.invoke()
+        self.app.no_protection.set(False); self.app.no_protection_check.invoke()
+        self.assertTrue(self.app.aligned.get())
+        self.assertTrue(self.app.no_protection.get())
+
+    def test_activity_is_readable_when_starting_on_small_display(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("720x500+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._toggle_activity(); self.app.update()
+        self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+        self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
+        self.assertTrue(self.app.send_button.winfo_ismapped())
+        self.assertTrue(self.app.activity_button.winfo_ismapped())
+        self.assertLessEqual(self.app.alignment_check.winfo_reqwidth(), self.app.alignment_check.winfo_width())
+        self.assertLessEqual(self.app.no_protection_check.winfo_reqwidth(), self.app.no_protection_check.winfo_width())
+
+    def test_activity_button_fits_on_small_displays_and_after_resizing(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("640x500+3000+10")
+        self.app.deiconify(); self.app.update()
+        for width in (640, 600, 1100, 600):
+            self.app.geometry(f"{width}x500+3000+10"); self.app.update()
+            for visible in (False, True):
+                with self.subTest(width=width, visible=visible):
+                    if self.app._activity_visible != visible:
+                        self.app.activity_button.invoke(); self.app.update()
+                    button = self.app.activity_button
+                    controls = button.master
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertGreaterEqual(button.winfo_rootx(),
+                                            self.app.send_button.winfo_rootx() + self.app.send_button.winfo_width())
+                    self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                         controls.winfo_rootx() + controls.winfo_width())
+                    self.assertTrue(button.cget("text").startswith("Hide" if visible else "Show"))
+                    self.assertEqual(self.app.activity_frame.winfo_ismapped(), visible)
+            self.app.activity_button.invoke(); self.app.update()
+
+    def test_required_controls_fit_and_are_reachable_in_narrow_windows(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        pages = (
+            (self.app.setup_page, self.app.setup_tab,
+             (self.app.open_project_button, self.app.choose_stems_button, self.app.project_location_button,
+              self.app.parent_entry, self.app.name_entry, self.app.alignment_check, self.app.region_combo,
+              self.app.region_start_entry, self.app.region_end_entry, self.app.add_region_button,
+              self.app.no_protection_check, self.app.create_project_button)),
+            (self.app.edit_page, self.app.edit_tab,
+             (self.app.api_key_entry, self.app.model_entry, self.app.conversation_combo, self.app.connect_button,
+              self.app.edit_stem_combo, self.app.edit_start_entry, self.app.edit_end_entry,
+              self.app.edit_gain_entry, self.app.render_button)),
+            (self.app.compare_page, self.app.compare_tab,
+             (self.app.render_combo, self.app.verify_button, self.app.load_comparison_button,
+              self.app.play_button, self.app.pause_button, self.app.before_button, self.app.after_button)),
+        )
+        for width, height in ((1100, 700), (944, 668), (720, 500)):
+            self.app.geometry(f"{width}x{height}+3000+10"); self.app.update()
+            for page, content, widgets in pages:
+                self.app.tabs.select(page); self.app.update()
+                canvas = self.app._scroll_pages[content]
+                for widget in widgets:
+                    with self.subTest(width=width, height=height, widget=str(widget)):
+                        offset = widget.winfo_rooty() - content.winfo_rooty()
+                        canvas.yview_moveto(max(0, offset / max(1, content.winfo_height())))
+                        self.app.update()
+                        self.assertTrue(widget.winfo_ismapped())
+                        self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                        self.assertGreaterEqual(widget.winfo_rootx(), canvas.winfo_rootx())
+                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                             canvas.winfo_rootx() + canvas.winfo_width())
+                        self.assertGreaterEqual(widget.winfo_rooty(), canvas.winfo_rooty())
+                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                             canvas.winfo_rooty() + canvas.winfo_height())
+            self.app.before_button.invoke(); self.assertEqual(self.app.choice.get(), "reference")
+            self.app.after_button.invoke(); self.assertEqual(self.app.choice.get(), "preview")
+
+    def test_workflow_page_scrolls_without_stealing_chat_wheel(self):
+        from types import SimpleNamespace
+        from tkinter import ttk
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        canvas = self.app._scroll_pages[self.app.setup_tab]
+        ttk.Label(self.app.setup_tab, text="\n" * 40).pack()
+        self.app.update()
+        self.assertLess(canvas.yview()[1], 1.0)
+        self.app._scroll_workflow(SimpleNamespace(widget=self.app.setup_tab, delta=-120))
+        self.assertGreater(canvas.yview()[0], 0.0)
+        before = canvas.yview()
+        self.app._scroll_workflow(SimpleNamespace(widget=self.app.chat, delta=-120))
+        self.assertEqual(canvas.yview(), before)
+
+    def test_readonly_combobox_remains_legible(self):
+        from tkinter import ttk
+        from mix_revision.desktop import FIELD, TEXT
+        style = ttk.Style(self.app)
+        self.assertEqual(style.lookup("TCombobox", "fieldbackground", ("readonly",)), FIELD)
+        self.assertEqual(style.lookup("TCombobox", "foreground", ("readonly",)), TEXT)
+
     def test_agent_verification_result_in_live_and_resumed_chat(self):
         _, renders = self.open_project_with_renders()
         project_id = self.app.project["project_id"]
