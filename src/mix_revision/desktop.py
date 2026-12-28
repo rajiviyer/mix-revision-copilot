@@ -64,8 +64,11 @@ class MixRevisionApp(tk.Tk):
         self._pending_tool_calls = {}
         self._activity_fraction = 0.62
         self._scroll_pages = {}
+        self._compact_layout = False
+        self._workspace_divider_initialized = False
         self._build_style()
         self._build_ui()
+        self.bind("<Configure>", self._adapt_window, add="+")
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_id = self.after(100, self._poll)
 
@@ -119,6 +122,7 @@ class MixRevisionApp(tk.Tk):
 
         body = ttk.Panedwindow(self, orient="horizontal")
         self.workspace_split = body
+        body.bind("<Map>", self._initialize_workspace_divider, add="+")
         body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
         left = ttk.Frame(body)
         right = ttk.Frame(body, style="Card.TFrame", padding=16)
@@ -143,18 +147,21 @@ class MixRevisionApp(tk.Tk):
         self.bind_all("<Button-5>", self._scroll_workflow, add="+")
 
         header_row = ttk.Frame(right, style="Card.TFrame"); header_row.pack(fill="x")
+        self._copilot_header = header_row
         ttk.Label(header_row, text="COPILOT", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(side="left")
         export_button = ttk.Menubutton(header_row, text="Export log ▾")
         export_menu = tk.Menu(export_button, tearoff=False)
         export_menu.add_command(label="Selected conversation…", command=self._export_log)
         export_menu.add_command(label="Offline verification…", command=lambda: self._export_log("local-verifications"))
         export_button.configure(menu=export_menu); export_button.pack(side="right")
-        ttk.Label(right, text="Describe your revision and review the suggestion", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
+        self._copilot_hint = ttk.Label(right, text="Describe your revision and review the suggestion", style="CardMuted.TLabel")
+        self._copilot_hint.pack(anchor="w", pady=(3, 10))
         self.conversation_split = tk.PanedWindow(right, orient="vertical", bg=PANEL, borderwidth=0,
                                                  sashwidth=9, sashrelief="flat", showhandle=True,
                                                  handlesize=8, handlepad=4)
+        self.conversation_split.bind("<Configure>", self._activity_split_resized, add="+")
         chat_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
-        self.conversation_split.add(chat_frame, minsize=110, stretch="always")
+        self.conversation_split.add(chat_frame, minsize=50, stretch="always")
         self.chat = tk.Text(chat_frame, bg=SURFACE, fg=TEXT, relief="flat", wrap="word", padx=16, pady=14,
                             font=("Segoe UI", 10), state="disabled")
         self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 9, "bold"))
@@ -177,6 +184,7 @@ class MixRevisionApp(tk.Tk):
         self.send_button.pack(side="left")
         self.activity_button = ttk.Button(controls, text="Show agent activity ▾", command=self._toggle_activity)
         self.activity_button.pack(side="right")
+        right.bind("<Configure>", self._adapt_copilot_width, add="+")
         self.activity_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
         activity_header = ttk.Frame(self.activity_frame, style="Card.TFrame"); activity_header.pack(fill="x", pady=(2, 5))
         ttk.Label(activity_header, text="AGENT ACTIVITY", style="Card.TLabel", font=("Segoe UI", 9, "bold")).pack(side="left")
@@ -204,6 +212,41 @@ class MixRevisionApp(tk.Tk):
         content.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         return content
+
+    def _initialize_workspace_divider(self, event):
+        if event.widget is self.workspace_split and not self._workspace_divider_initialized:
+            self.after_idle(self._place_workspace_divider)
+
+    def _place_workspace_divider(self):
+        if not self._workspace_divider_initialized and self.workspace_split.winfo_width() > 100:
+            self.workspace_split.sashpos(0, round(self.workspace_split.winfo_width() * 0.52))
+            self._workspace_divider_initialized = True
+
+    def _adapt_window(self, event):
+        if event.widget is not self:
+            return
+        compact = event.height < 620
+        if compact == self._compact_layout:
+            return
+        self._compact_layout = compact
+        self.prompt.configure(height=2 if compact else 3, pady=5 if compact else 8)
+        if compact:
+            self._copilot_hint.pack_forget()
+        else:
+            self._copilot_hint.pack(anchor="w", pady=(3, 10), after=self._copilot_header)
+        if self._activity_visible:
+            self.after_idle(self._place_activity_divider)
+
+    def _adapt_copilot_width(self, event):
+        self.send_button.configure(text="Send" if event.width < 400 else "Send request / answer")
+
+    def _wrapping_confirmation(self, parent, text, variable, **pack_options):
+        check = tk.Checkbutton(parent, text=text, variable=variable, bg=BG, fg=TEXT,
+                               activebackground=BG, activeforeground=TEXT, selectcolor=FIELD,
+                               highlightthickness=0, font=("Segoe UI", 10), anchor="w", justify="left")
+        check.pack(fill="x", **pack_options)
+        check.bind("<Configure>", lambda event: check.configure(wraplength=max(40, event.width - 38)))
+        return check
 
     def _scroll_workflow(self, event):
         # Let text, lists and interactive controls keep their own wheel behavior.
@@ -241,29 +284,32 @@ class MixRevisionApp(tk.Tk):
         self.name_var = tk.StringVar(value="My mix revision")
         ttk.Entry(name, textvariable=self.name_var).pack(side="left", fill="x", expand=True)
         self.aligned = tk.BooleanVar()
-        ttk.Checkbutton(frame, text="I confirm every stem begins at the same timeline frame zero", variable=self.aligned).pack(anchor="w", pady=(10, 8))
+        self.alignment_check = self._wrapping_confirmation(frame, "I confirm every stem begins at the same timeline frame zero",
+                                                            self.aligned, pady=(10, 8))
 
         ttk.Separator(frame).pack(fill="x", pady=8)
         ttk.Label(frame, text="Protected regions", font=("Segoe UI", 12, "bold")).pack(anchor="w")
         ttk.Label(frame, text="Define regions before creating the project. Edits cannot overlap them.", style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
         protect = ttk.Frame(frame); protect.pack(fill="x")
         self.region_scope = tk.StringVar(value="All stems")
-        self.region_combo = ttk.Combobox(protect, textvariable=self.region_scope, state="readonly", width=24, values=["All stems"])
-        self.region_combo.pack(side="left")
-        ttk.Label(protect, text="From").pack(side="left", padx=(10, 3))
+        self.region_combo = ttk.Combobox(protect, textvariable=self.region_scope, state="readonly", values=["All stems"])
+        self.region_combo.pack(fill="x", pady=(0, 6))
+        protect_times = ttk.Frame(protect); protect_times.pack(fill="x")
+        ttk.Label(protect_times, text="From").pack(side="left", padx=(0, 3))
         self.region_start = tk.StringVar(value="0")
-        ttk.Entry(protect, textvariable=self.region_start, width=9).pack(side="left")
-        ttk.Label(protect, text="to").pack(side="left", padx=4)
+        ttk.Entry(protect_times, textvariable=self.region_start, width=7).pack(side="left", fill="x", expand=True)
+        ttk.Label(protect_times, text="to").pack(side="left", padx=4)
         self.region_end = tk.StringVar(value="1")
-        ttk.Entry(protect, textvariable=self.region_end, width=9).pack(side="left")
-        ttk.Label(protect, text="sec").pack(side="left", padx=3)
-        ttk.Button(protect, text="Add", command=self._add_region).pack(side="left", padx=5)
+        ttk.Entry(protect_times, textvariable=self.region_end, width=7).pack(side="left", fill="x", expand=True)
+        ttk.Label(protect_times, text="sec").pack(side="left", padx=3)
+        ttk.Button(protect, text="Add region", command=self._add_region).pack(anchor="w", pady=(6, 0))
         self.region_list = tk.Listbox(frame, height=4, bg=FIELD, fg=TEXT, selectbackground="#436854", relief="flat", font=("Segoe UI", 10))
         self.region_list.pack(fill="x", pady=8)
         row = ttk.Frame(frame); row.pack(fill="x")
         ttk.Button(row, text="Remove selected", command=self._remove_region).pack(side="left")
         self.no_protection = tk.BooleanVar()
-        ttk.Checkbutton(row, text="I confirm there are no protected regions", variable=self.no_protection).pack(side="left", padx=12)
+        self.no_protection_check = self._wrapping_confirmation(frame, "I confirm there are no protected regions",
+                                                                self.no_protection, pady=(6, 0))
         ttk.Button(frame, text="Create project", style="Accent.TButton", command=self._create_project).pack(anchor="w", pady=18)
         ttk.Button(frame, text="Edit open project's protection in a new project…", command=self._copy_protection).pack(anchor="w", pady=(0, 8))
         self.loaded_summary = tk.StringVar(value="")
@@ -360,7 +406,7 @@ class MixRevisionApp(tk.Tk):
     def _toggle_activity(self):
         self._activity_visible = not self._activity_visible
         if self._activity_visible:
-            self.conversation_split.add(self.activity_frame, minsize=130, height=230, stretch="always")
+            self.conversation_split.add(self.activity_frame, minsize=105, height=230, stretch="always")
             self.after_idle(self._place_activity_divider)
             self.activity_button.configure(text="Hide agent activity ▴")
         else:
@@ -375,8 +421,21 @@ class MixRevisionApp(tk.Tk):
     def _place_activity_divider(self):
         if self._activity_visible and self.conversation_split.winfo_exists():
             height = self.conversation_split.winfo_height()
-            if height > 250:
-                self.conversation_split.sash_place(0, 0, round(height * self._activity_fraction))
+            if height > 100:
+                # Reserve readable trace space first on short windows; allow chat to shrink.
+                chat_min = min(50, max(20, height - 120))
+                desired = max(chat_min, min(round(height * self._activity_fraction), height - 115))
+                self.conversation_split.sash_place(0, 0, desired)
+
+    def _activity_split_resized(self, event):
+        if event.widget is self.conversation_split and self._activity_visible:
+            self.after_idle(self._ensure_activity_space)
+
+    def _ensure_activity_space(self):
+        if self._activity_visible and self.conversation_split.winfo_exists():
+            height = self.conversation_split.winfo_height()
+            if height > 120 and self.conversation_split.sash_coord(0)[1] > height - 115:
+                self.conversation_split.sash_place(0, 0, max(20, height - 115))
 
     def _clear_conversation_views(self):
         self._pending_tool_calls.clear()

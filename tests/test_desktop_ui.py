@@ -238,8 +238,8 @@ class DesktopUITests(unittest.TestCase):
         self.app._trace("TEST", {"example": "keep this"})
         self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "draft")
         self.app._toggle_activity(); self.app.update()
-        self.assertGreaterEqual(self.app.activity_frame.winfo_height(), 130)
-        self.assertGreaterEqual(self.app.chat.winfo_height(), 110)
+        self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+        self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
         self.assertTrue(self.app.prompt.winfo_ismapped())
         height = self.app.conversation_split.winfo_height()
         self.app.conversation_split.sash_place(0, 0, round(height * 0.45))
@@ -257,7 +257,9 @@ class DesktopUITests(unittest.TestCase):
         self.app.geometry("1100x700+3000+10")
         self.app.deiconify(); self.app.update()
         self.app._toggle_activity(); self.app.update()
-        for width, height in ((1100, 700), (1280, 720), (1100, 700)):
+        # Simulate the smaller minimum used when the display itself is small.
+        self.app.minsize(600, 500)
+        for width, height in ((1100, 700), (1280, 720), (720, 500), (1100, 700)):
             with self.subTest(width=width, height=height):
                 self.app.geometry(f"{width}x{height}+3000+10")
                 self.app.update()
@@ -270,8 +272,39 @@ class DesktopUITests(unittest.TestCase):
                     self.assertGreaterEqual(widget.winfo_rooty(), bounds[1])
                     self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(), bounds[2])
                     self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), bounds[3])
-                self.assertGreaterEqual(self.app.chat.winfo_height(), 110)
-                self.assertGreaterEqual(self.app.activity_frame.winfo_height(), 130)
+                self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
+                self.assertTrue(self.app.trace.winfo_ismapped())
+                self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+
+    def test_required_confirmations_wrap_in_narrow_project_pane(self):
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app.workspace_split.sashpos(0, 300)
+        self.app.update()
+        checks = ((self.app.alignment_check, "I confirm every stem begins at the same timeline frame zero"),
+                  (self.app.no_protection_check, "I confirm there are no protected regions"))
+        for check, expected in checks:
+            with self.subTest(text=expected):
+                self.assertEqual(check.cget("text"), expected)
+                self.assertLessEqual(check.winfo_reqwidth(), check.winfo_width())
+                self.assertLessEqual(check.winfo_reqheight(), check.winfo_height())
+                self.assertLess(int(check.cget("wraplength")), check.winfo_width())
+        self.app.aligned.set(False); self.app.alignment_check.invoke()
+        self.app.no_protection.set(False); self.app.no_protection_check.invoke()
+        self.assertTrue(self.app.aligned.get())
+        self.assertTrue(self.app.no_protection.get())
+
+    def test_activity_is_readable_when_starting_on_small_display(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("720x500+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._toggle_activity(); self.app.update()
+        self.assertGreaterEqual(self.app.trace.winfo_height(), 60)
+        self.assertGreaterEqual(self.app.chat.winfo_height(), 50)
+        self.assertTrue(self.app.send_button.winfo_ismapped())
+        self.assertTrue(self.app.activity_button.winfo_ismapped())
+        self.assertLessEqual(self.app.alignment_check.winfo_reqwidth(), self.app.alignment_check.winfo_width())
+        self.assertLessEqual(self.app.no_protection_check.winfo_reqwidth(), self.app.no_protection_check.winfo_width())
 
     def test_workflow_page_scrolls_without_stealing_chat_wheel(self):
         from types import SimpleNamespace
