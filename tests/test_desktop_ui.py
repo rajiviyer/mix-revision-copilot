@@ -253,6 +253,26 @@ class DesktopUITests(unittest.TestCase):
         self.assertIn("keep this", self.app.trace.get("1.0", "end"))
         self.assertEqual(self.app.prompt.get("1.0", "end").strip(), "draft")
 
+    def test_composer_remains_visible_with_activity_in_short_windows(self):
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._toggle_activity(); self.app.update()
+        for width, height in ((1100, 700), (1280, 720), (1100, 700)):
+            with self.subTest(width=width, height=height):
+                self.app.geometry(f"{width}x{height}+3000+10")
+                self.app.update()
+                right = self.app.prompt.master.master
+                bounds = (right.winfo_rootx(), right.winfo_rooty(),
+                          right.winfo_rootx() + right.winfo_width(), right.winfo_rooty() + right.winfo_height())
+                for widget in (self.app.prompt, self.app.send_button, self.app.activity_button):
+                    self.assertTrue(widget.winfo_ismapped())
+                    self.assertGreaterEqual(widget.winfo_rootx(), bounds[0])
+                    self.assertGreaterEqual(widget.winfo_rooty(), bounds[1])
+                    self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(), bounds[2])
+                    self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), bounds[3])
+                self.assertGreaterEqual(self.app.chat.winfo_height(), 110)
+                self.assertGreaterEqual(self.app.activity_frame.winfo_height(), 130)
+
     def test_workflow_page_scrolls_without_stealing_chat_wheel(self):
         from types import SimpleNamespace
         from tkinter import ttk

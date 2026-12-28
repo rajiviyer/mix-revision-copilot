@@ -153,7 +153,6 @@ class MixRevisionApp(tk.Tk):
         self.conversation_split = tk.PanedWindow(right, orient="vertical", bg=PANEL, borderwidth=0,
                                                  sashwidth=9, sashrelief="flat", showhandle=True,
                                                  handlesize=8, handlepad=4)
-        self.conversation_split.pack(fill="both", expand=True)
         chat_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
         self.conversation_split.add(chat_frame, minsize=110, stretch="always")
         self.chat = tk.Text(chat_frame, bg=SURFACE, fg=TEXT, relief="flat", wrap="word", padx=16, pady=14,
@@ -164,14 +163,18 @@ class MixRevisionApp(tk.Tk):
         chat_scroll = ttk.Scrollbar(chat_frame, command=self.chat.yview)
         self.chat.configure(yscrollcommand=chat_scroll.set)
         self.chat.pack(side="left", fill="both", expand=True); chat_scroll.pack(side="right", fill="y")
-        ttk.Label(right, text="YOUR MESSAGE  ·  Ctrl+Enter to send", style="CardMuted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(10, 4))
-        self.prompt = tk.Text(right, height=3, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+        # Reserve the composer first so the resizable split takes only the remaining space.
+        composer = ttk.Frame(right, style="Card.TFrame")
+        composer.pack(side="bottom", fill="x")
+        ttk.Label(composer, text="YOUR MESSAGE  ·  Ctrl+Enter to send", style="CardMuted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(10, 4))
+        self.prompt = tk.Text(composer, height=3, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
                               wrap="word", padx=8, pady=8, font=("Segoe UI", 10))
         self.prompt.pack(fill="x")
         self.prompt.insert("1.0", "Make the vocal quieter in the selected section.")
         self.prompt.bind("<Control-Return>", lambda event: (self._ask(), "break")[1])
-        controls = ttk.Frame(right, style="Card.TFrame"); controls.pack(fill="x", pady=(7, 6))
-        ttk.Button(controls, text="Send request / answer", style="Accent.TButton", command=self._ask).pack(side="left")
+        controls = ttk.Frame(composer, style="Card.TFrame"); controls.pack(fill="x", pady=(7, 6))
+        self.send_button = ttk.Button(controls, text="Send request / answer", style="Accent.TButton", command=self._ask)
+        self.send_button.pack(side="left")
         self.activity_button = ttk.Button(controls, text="Show agent activity ▾", command=self._toggle_activity)
         self.activity_button.pack(side="right")
         self.activity_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
@@ -184,6 +187,7 @@ class MixRevisionApp(tk.Tk):
         scroll = ttk.Scrollbar(activity_text, command=self.trace.yview)
         self.trace.configure(yscrollcommand=scroll.set)
         self.trace.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
+        self.conversation_split.pack(side="top", fill="both", expand=True)
         self._activity_visible = False
         self.status = tk.StringVar(value="Create or open a project to begin.")
         ttk.Label(self, textvariable=self.status, style="Muted.TLabel", padding=(24, 0, 24, 12)).pack(fill="x")
