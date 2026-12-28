@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .desktop_logic import resolved_edit
 from .llm import OpenAIResponsesAdapter, ProviderError
+from .log_export import export_conversation_log
 from .orchestration import Session
 from .playback import AudioPlayer, export_verified_preview, load_verified_pair
 from .project import _inspect_wav, create_project
@@ -56,6 +57,7 @@ class MixRevisionApp(tk.Tk):
         self._seeking = False
         self._selection_version = 0
         self._render_generation = None
+        self._pending_tool_calls = {}
         self._build_style()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -110,16 +112,40 @@ class MixRevisionApp(tk.Tk):
         self._build_edit()
         self._build_compare()
 
-        ttk.Label(right, text="SESSION TRACE", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        ttk.Label(right, text="Conversation, tool calls and verification", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
-        trace_frame = ttk.Frame(right, style="Card.TFrame")
-        trace_frame.pack(fill="both", expand=True)
-        self.trace = tk.Text(trace_frame, bg="#121a23", fg=TEXT, insertbackground=TEXT, relief="flat",
-                             wrap="word", padx=12, pady=12, font=("Consolas", 9), state="disabled")
-        scroll = ttk.Scrollbar(trace_frame, command=self.trace.yview)
+        header_row = ttk.Frame(right, style="Card.TFrame"); header_row.pack(fill="x")
+        ttk.Label(header_row, text="COPILOT", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(side="left")
+        export_button = ttk.Menubutton(header_row, text="Export log ▾")
+        export_menu = tk.Menu(export_button, tearoff=False)
+        export_menu.add_command(label="Selected conversation…", command=self._export_log)
+        export_menu.add_command(label="Offline verification…", command=lambda: self._export_log("local-verifications"))
+        export_button.configure(menu=export_menu); export_button.pack(side="right")
+        ttk.Label(right, text="Describe your revision and review the suggestion", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
+        chat_frame = ttk.Frame(right, style="Card.TFrame"); chat_frame.pack(fill="both", expand=True)
+        self.chat = tk.Text(chat_frame, bg="#121a23", fg=TEXT, relief="flat", wrap="word", padx=14, pady=12,
+                            font=("Segoe UI", 10), state="disabled")
+        self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 9, "bold"))
+        self.chat.tag_configure("copilot", foreground="#b9caff", font=("Segoe UI", 9, "bold"))
+        self.chat.tag_configure("activity", foreground=MUTED, font=("Segoe UI", 9))
+        chat_scroll = ttk.Scrollbar(chat_frame, command=self.chat.yview)
+        self.chat.configure(yscrollcommand=chat_scroll.set)
+        self.chat.pack(side="left", fill="both", expand=True); chat_scroll.pack(side="right", fill="y")
+        ttk.Label(right, text="YOUR MESSAGE  ·  Ctrl+Enter to send", style="CardMuted.TLabel", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(10, 4))
+        self.prompt = tk.Text(right, height=3, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                              wrap="word", padx=8, pady=8, font=("Segoe UI", 10))
+        self.prompt.pack(fill="x")
+        self.prompt.insert("1.0", "Make the vocal quieter in the selected section.")
+        self.prompt.bind("<Control-Return>", lambda event: (self._ask(), "break")[1])
+        controls = ttk.Frame(right, style="Card.TFrame"); controls.pack(fill="x", pady=(7, 6))
+        ttk.Button(controls, text="Send request / answer", style="Accent.TButton", command=self._ask).pack(side="left")
+        self.activity_button = ttk.Button(controls, text="Show agent activity ▾", command=self._toggle_activity)
+        self.activity_button.pack(side="right")
+        self.activity_frame = ttk.Frame(right, style="Card.TFrame")
+        self.trace = tk.Text(self.activity_frame, height=8, bg="#121a23", fg=TEXT, insertbackground=TEXT, relief="flat",
+                             wrap="word", padx=10, pady=8, font=("Consolas", 9), state="disabled")
+        scroll = ttk.Scrollbar(self.activity_frame, command=self.trace.yview)
         self.trace.configure(yscrollcommand=scroll.set)
-        self.trace.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.trace.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
+        self._activity_visible = False
         self.status = tk.StringVar(value="Create or open a project to begin.")
         ttk.Label(self, textvariable=self.status, style="Muted.TLabel", padding=(24, 0, 24, 12)).pack(fill="x")
 
@@ -202,14 +228,9 @@ class MixRevisionApp(tk.Tk):
         ttk.Label(form, text="Gain (dB)").grid(row=2, column=0, sticky="w", pady=6)
         self.edit_gain = tk.StringVar(value="-2"); ttk.Entry(form, textvariable=self.edit_gain, width=14).grid(row=2, column=1, sticky="ew", pady=6)
         form.columnconfigure(1, weight=1); form.columnconfigure(3, weight=1)
-        ttk.Label(frame, text="Describe your request", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(16, 6))
-        self.prompt = tk.Text(frame, height=4, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", padx=8, pady=8, font=("Segoe UI", 10))
-        self.prompt.pack(fill="x")
-        self.prompt.insert("1.0", "Make the vocal quieter in the selected section.")
         row = ttk.Frame(frame); row.pack(fill="x", pady=16)
-        ttk.Button(row, text="Send request / answer", command=self._ask).pack(side="left")
         self.render_button = ttk.Button(row, text="Review & render", style="Accent.TButton", command=self._review_render)
-        self.render_button.pack(side="left", padx=8)
+        self.render_button.pack(side="left")
         ttk.Label(frame, text="Check and adjust the proposal before rendering. The agent cannot hear your audio.",
                   style="Muted.TLabel", wraplength=700).pack(anchor="w")
 
@@ -255,6 +276,59 @@ class MixRevisionApp(tk.Tk):
         self.trace.configure(state="normal")
         self.trace.insert("end", f"{title}\n{data}\n\n")
         self.trace.see("end"); self.trace.configure(state="disabled")
+
+    def _chat_line(self, speaker, text, tag):
+        self.chat.configure(state="normal")
+        self.chat.insert("end", speaker + "\n", tag)
+        self.chat.insert("end", text + "\n\n")
+        self.chat.see("end"); self.chat.configure(state="disabled")
+
+    def _toggle_activity(self):
+        self._activity_visible = not self._activity_visible
+        if self._activity_visible:
+            self.activity_frame.pack(fill="both", pady=(0, 4))
+            self.activity_button.configure(text="Hide agent activity ▴")
+        else:
+            self.activity_frame.pack_forget()
+            self.activity_button.configure(text="Show agent activity ▾")
+
+    def _clear_conversation_views(self):
+        self._pending_tool_calls.clear()
+        for widget in (self.trace, self.chat):
+            widget.configure(state="normal"); widget.delete("1.0", "end"); widget.configure(state="disabled")
+
+    def _export_log(self, category="conversations"):
+        if self.busy:
+            messagebox.showinfo("Please wait", "An operation is already running.", parent=self); return
+        if not self.project_dir:
+            messagebox.showerror("Export log", "Open a project first.", parent=self); return
+        session_id = self.conversation.get()
+        if category == "local-verifications":
+            folder = self.project_dir / "local-verifications"
+            if not folder.is_dir():
+                messagebox.showerror("Export log", "This project has no offline verification logs.", parent=self); return
+            source = filedialog.askopenfilename(title="Choose an offline verification log", initialdir=str(folder),
+                                               filetypes=[("Verification log", "*.sqlite3")], parent=self)
+            if not source: return
+            try:
+                path = Path(source)
+                if path.parent.resolve(strict=True) != folder.resolve(strict=True) or path.suffix != ".sqlite3":
+                    raise ValueError("Choose a verification log from this project.")
+                session_id = path.stem
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Export log", str(exc), parent=self); return
+        elif session_id == "New conversation":
+            messagebox.showerror("Export log", "Select a saved conversation in the Revision tab first.", parent=self); return
+        if not messagebox.askyesno("Export conversation log",
+                "The log includes the selected session and full tool activity. It may contain private messages, filenames and other sensitive information. Review it before sharing; content is not automatically redacted. Other sessions are not included.\n\nContinue?", parent=self):
+            return
+        destination = filedialog.asksaveasfilename(title="Export conversation log", defaultextension=".json",
+                    filetypes=[("JSON log", "*.json")], confirmoverwrite=False, parent=self)
+        if not destination: return
+        root = self.project_dir
+        self._work("Exporting the conversation log…",
+                   lambda: export_conversation_log(root, session_id, destination, category=category),
+                   lambda _: self.status.set("Log exported. Review its contents before sharing."))
 
     def _work(self, description, function, done, failed=None):
         if self.busy:
@@ -304,6 +378,52 @@ class MixRevisionApp(tk.Tk):
         if kind in ("system", "provider_item"):
             return
         self._trace(kind.replace("_", " ").upper(), data)
+        if kind == "user" and not data.get("host_generated"):
+            message = data.get("display_text", data.get("text", ""))
+            # Older sessions stored application-added instructions in the same field.
+            if "display_text" not in data:
+                for marker in ("\nApplication context: active project_id is ", "\nThe application resolved the requested edit to these exact parameters: "):
+                    message = message.split(marker, 1)[0]
+            if message: self._chat_line("YOU", message, "you")
+        elif kind == "assistant":
+            content = data.get("content", [])
+            if isinstance(content, str): content = [{"type": "output_text", "text": content}]
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
+                        self._chat_line("COPILOT", part["text"], "copilot")
+        elif kind == "user_confirmation":
+            self._chat_line("ACTIVITY", "You confirmed the exact edit.", "activity")
+        elif kind in ("tool_call", "user_tool_call"):
+            labels = {"inspect_project": "Checking the project…", "propose_gain_edit": "Preparing an edit proposal…",
+                      "render_gain_preview": "Rendering the preview…", "verify_preview": "Checking the preview…"}
+            name = data.get("name")
+            if kind == "tool_call" and isinstance(data.get("call_id"), str):
+                self._pending_tool_calls[data["call_id"]] = name
+            if name in labels: self._chat_line("ACTIVITY", labels[name], "activity")
+        elif kind in ("tool_result", "user_tool_result"):
+            result = data.get("result", {})
+            name = (self._pending_tool_calls.pop(data.get("call_id"), None)
+                    if kind == "tool_result" else data.get("name"))
+            if isinstance(result, dict) and not result.get("ok", False):
+                detail = result.get("error", {})
+                if isinstance(detail, dict):
+                    self._chat_line("ACTIVITY", str(detail.get("message", "An action could not be completed.")), "activity")
+            elif name == "verify_preview" and isinstance(result, dict):
+                report = result.get("data")
+                render_id = (data.get("arguments", {}).get("render_id", "") if kind == "user_tool_result"
+                             else report.get("render_id", "") if isinstance(report, dict) else "")
+                label = f" for render {render_id}" if isinstance(render_id, str) and render_id else ""
+                passed = isinstance(report, dict) and report.get("status") == "passed"
+                self._chat_line("ACTIVITY", f"Preview checks passed{label}." if passed
+                                else f"Preview checks did not pass{label}. See agent activity for details.", "activity")
+        elif kind == "automatic_verification_result":
+            verification = data.get("data", {})
+            passed = verification.get("ok") and verification.get("data", {}).get("status") == "passed"
+            self._chat_line("ACTIVITY", "Preview checks passed." if passed else "Preview checks did not pass. See agent activity for details.", "activity")
+        elif kind == "error":
+            error = data.get("error", {})
+            self._chat_line("ACTIVITY", str(error.get("message", "The request could not be completed.")), "activity")
         result = None
         if (kind == "automatic_verification_result" and self._render_generation is not None and
                 self._render_generation == self._selection_version):
@@ -417,7 +537,7 @@ class MixRevisionApp(tk.Tk):
                                 "To change protection, create a new project from the original stems.")
         self.connection_label.set("Not connected"); self.verify_status.set("UNVERIFIED  ·  Select a render and run verification")
         self.api_key.set("")
-        self.trace.configure(state="normal"); self.trace.delete("1.0", "end"); self.trace.configure(state="disabled")
+        self._clear_conversation_views()
         self._set_checks("")
         self.render_ids = []; self.render_var.set(""); self.render_combo.configure(values=[])
         self.conversation.set("New conversation")
@@ -460,7 +580,7 @@ class MixRevisionApp(tk.Tk):
             self.conversation_combo.configure(values=sessions)
             self.conversation.set(sid)
             self.connection_label.set(f"Connected to {model}  ·  conversation {sid[:8]}")
-            self.trace.configure(state="normal"); self.trace.delete("1.0", "end"); self.trace.configure(state="disabled")
+            self._clear_conversation_views()
             for event in events: self._event(event)
             self.status.set("Connected. Review an edit or ask a question.")
         self._work("Opening conversation…", connect, done)
@@ -490,8 +610,6 @@ class MixRevisionApp(tk.Tk):
             index = self.edit_stem_combo.current()
             if index < 0: raise ValueError("Select a stem.")
             args = resolved_edit(self.project, self.project["stems"][index]["id"], self.edit_start.get(), self.edit_end.get(), self.edit_gain.get())
-            prompt = self.prompt.get("1.0", "end").strip()
-            if not prompt: raise ValueError("Describe the requested revision.")
             detail = (f"Stem: {self.edit_stem.get()}\nFrom: {self.edit_start.get()} s → frame {args['start_frame']}\n"
                       f"To: {self.edit_end.get()} s → frame {args['end_frame']} (end excluded)\nGain: {args['gain_db']} dB\n\n"
                       "This range does not overlap a protected region. Render and verify this exact edit?")
@@ -503,7 +621,7 @@ class MixRevisionApp(tk.Tk):
         self._set_checks("")
         self._render_generation = self._selection_version
         def run():
-            self.session.user_message(prompt + "\nThe application resolved the requested edit to these exact parameters: " + json.dumps(args) + ". Use render_gain_preview with exactly these parameters after confirmation.")
+            self.session.user_message("The application resolved the requested edit to these exact parameters: " + json.dumps(args) + ". Use render_gain_preview with exactly these parameters after confirmation.", host_generated=True)
             self.session.confirm_edit(args, expected_project_sha256=project_hash)
             return self.session.run()
         self._work("Requesting the edit and verifying the preview…", run, self._run_done,
@@ -525,7 +643,7 @@ class MixRevisionApp(tk.Tk):
                        ". Inspect the project before proposing a regional gain edit with propose_gain_edit. "
                        "Ask if stem or time range is unclear. You cannot hear audio or identify song sections. "
                        "Present any suggested gain as a suggestion for user review; never render without confirmation.")
-            self.session.user_message(prompt + context)
+            self.session.user_message(prompt + context, display_text=prompt)
             return self.session.run()
         def done(result):
             proposal_applied = False
@@ -554,6 +672,7 @@ class MixRevisionApp(tk.Tk):
                     result = {"ok": False, "error": {"message": str(exc), "remedy": ""}}
             self._run_done(result, proposal_applied=proposal_applied, refresh=refresh)
         self._work("Asking the model…", run, done)
+        self.prompt.delete("1.0", "end")
 
     def _run_done(self, result, *, proposal_applied=False, refresh=True):
         self._render_generation = None

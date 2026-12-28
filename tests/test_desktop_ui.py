@@ -127,12 +127,20 @@ class DesktopUITests(unittest.TestCase):
             self.wait_for(lambda: not self.app.busy and self.app.report is not None)
         self.assertEqual(self.app.report["render_id"], renders[0]["render_id"])
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {renders[0]['render_id']}.", self.app.chat.get("1.0", "end"))
         logs = list((folder / "local-verifications").glob("*.sqlite3"))
         self.assertEqual(len(logs), 1)
         with closing(sqlite3.connect(str(logs[0]))) as db:
             self.assertEqual(dict(db.execute("SELECT key, value FROM metadata"))["provider"], "local")
             kinds = [row[0] for row in db.execute("SELECT kind FROM events ORDER BY sequence")]
         self.assertEqual(kinds[-2:], ["user_tool_call", "user_tool_result"])
+        exported = self.root / "offline-check.json"
+        with patch("mix_revision.desktop.filedialog.askopenfilename", return_value=str(logs[0])), \
+             patch("mix_revision.desktop.filedialog.asksaveasfilename", return_value=str(exported)), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._export_log("local-verifications")
+            self.wait_for(lambda: not self.app.busy and exported.exists())
+        self.assertEqual(json.loads(exported.read_text(encoding="utf-8"))["category"], "local-verifications")
         self.assertFalse((folder / "conversations").exists())
         self.assertEqual(self.errors, [])
 
@@ -201,6 +209,7 @@ class DesktopUITests(unittest.TestCase):
         self.assertIsNone(self.app.report)
         self.assertIn("UNVERIFIED", self.app.verify_status.get())
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {renders[0]['render_id']}.", self.app.chat.get("1.0", "end"))
         self.assertEqual(self.errors, [])
 
     def test_automatic_verification_does_not_replace_new_selection(self):
@@ -213,6 +222,58 @@ class DesktopUITests(unittest.TestCase):
         self.assertIsNone(self.app.report)
         self.assertIn("UNVERIFIED", self.app.verify_status.get())
         self.assertIn("AUTOMATIC VERIFICATION RESULT", self.app.trace.get("1.0", "end"))
+
+    def test_unsuccessful_manual_check_is_not_reported_as_passed(self):
+        self.app._event({"kind": "user_tool_result", "data": {"name": "verify_preview",
+                         "arguments": {"render_id": "example"},
+                         "result": {"ok": True, "data": {"status": "failed"}}}})
+        chat = self.app.chat.get("1.0", "end")
+        self.assertIn("Preview checks did not pass for render example.", chat)
+        self.assertNotIn("checks passed", chat)
+
+    def test_agent_verification_result_in_live_and_resumed_chat(self):
+        _, renders = self.open_project_with_renders()
+        project_id = self.app.project["project_id"]
+        render_id = renders[0]["render_id"]
+        class VerifyAdapter:
+            provider = "fake"
+            def __init__(inner, *, api_key, model):
+                inner.model = model
+                inner.calls = 0
+            def complete(inner, history, tools):
+                inner.calls += 1
+                if history[-1].get("type") == "function_call_output":
+                    return [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}]
+                user = next(item["content"] for item in reversed(history) if item.get("role") == "user")
+                selected = "invalid-render" if "invalid" in user else render_id
+                return [{"type": "function_call", "call_id": f"verify-{inner.calls}", "name": "verify_preview",
+                         "arguments": json.dumps({"project_id": project_id, "render_id": selected})}]
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", VerifyAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "Check this preview")
+            self.app._ask()
+            expected = f"Preview checks passed for render {render_id}."
+            self.wait_for(lambda: not self.app.busy and expected in self.app.chat.get("1.0", "end"))
+            self.app.prompt.insert("1.0", "Check invalid render")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "The selected render could not be opened." in self.app.chat.get("1.0", "end"))
+            self.assertEqual(self.app.chat.get("1.0", "end").count(expected), 1)
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            self.app.api_key.set("test-key"); self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+        chat = self.app.chat.get("1.0", "end")
+        self.assertEqual(chat.count(expected), 1)
+        self.assertIn("The selected render could not be opened.", chat)
+        self.assertIn("TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertEqual(self.errors, [])
+
+    def test_other_tool_results_are_not_reported_as_verification(self):
+        self.app._event({"kind": "tool_call", "data": {"call_id": "inspect", "name": "inspect_project", "arguments": "{}"}})
+        self.app._event({"kind": "tool_result", "data": {"call_id": "inspect", "result": {"ok": True, "data": {"status": "passed"}}}})
+        self.assertNotIn("Preview checks passed", self.app.chat.get("1.0", "end"))
 
     def test_failed_comparison_load_does_not_leave_checking_status(self):
         _, _ = self.open_project_with_renders()
@@ -249,6 +310,7 @@ class DesktopUITests(unittest.TestCase):
         self.app._verify_selected()
         self.wait_for(lambda: not self.app.busy and self.app.report is not None)
         self.assertIn("USER TOOL RESULT", self.app.trace.get("1.0", "end"))
+        self.assertIn(f"Preview checks passed for render {self.app.report['render_id']}.", self.app.chat.get("1.0", "end"))
         self.app._load_comparison()
         self.wait_for(lambda: not self.app.busy and self.app.player is not None)
         self.assertIn("VERIFIED COPY", self.app.verify_status.get())
@@ -317,6 +379,7 @@ class DesktopUITests(unittest.TestCase):
             self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
             self.app._ask()
             self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.trace.get("1.0", "end"))
+            self.app.prompt.insert("1.0", "From 0.002 to 0.015 seconds")
             self.app._ask()
             self.assertTrue(started.wait(5))
             self.app.edit_gain.set("-9")
@@ -370,6 +433,56 @@ class DesktopUITests(unittest.TestCase):
         self.assertNotIn("Proposal ready", self.app.status.get())
         self.app._run_done({"ok": True, "proposal_discarded": True}, refresh=False)
         self.assertIn("earlier one was discarded", self.app.status.get())
+
+    def test_readable_chat_activity_resume_and_disconnected_export(self):
+        folder = self.root / "chat"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        self.app.api_key.set("test-key"); self.app.model.set("test-model")
+        with patch("mix_revision.desktop.OpenAIResponsesAdapter", RevisionAdapter), \
+             patch("mix_revision.desktop.messagebox.askyesno", return_value=True):
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            session_id = self.app.conversation.get()
+            self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "Make the vocal quieter")
+            self.app._ask()
+            self.wait_for(lambda: not self.app.busy and "Which time range" in self.app.chat.get("1.0", "end"))
+            chat = self.app.chat.get("1.0", "end")
+            self.assertIn("Make the vocal quieter", chat)
+            self.assertIn("Checking the project", chat)
+            self.assertNotIn("Application context", chat)
+            self.assertNotIn('"call_id"', chat)
+            self.assertIn("TOOL CALL", self.app.trace.get("1.0", "end"))
+            self.assertFalse(self.app._activity_visible)
+            self.app._toggle_activity(); self.assertTrue(self.app._activity_visible)
+            self.app._toggle_activity(); self.assertFalse(self.app._activity_visible)
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            self.app.api_key.set("test-key")
+            self.app._connect()
+            self.wait_for(lambda: not self.app.busy and self.app.connection_label.get().startswith("Connected"))
+            self.assertEqual(self.app.conversation.get(), session_id)
+            self.assertIn("Which time range", self.app.chat.get("1.0", "end"))
+            self.assertNotIn("Application context", self.app.chat.get("1.0", "end"))
+            self.app._disconnect(); self.wait_for(lambda: not self.app.busy)
+            target = self.root / "export.json"
+            with patch("mix_revision.desktop.filedialog.asksaveasfilename", return_value=str(target)):
+                self.app._export_log()
+                self.wait_for(lambda: not self.app.busy and target.exists())
+        document = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(document["metadata"]["session_id"], session_id)
+        self.assertTrue(any(item["kind"] == "tool_call" for item in document["events"]))
+        self.assertEqual(self.errors, [])
+
+    def test_export_disclosure_cancellation_leaves_no_file(self):
+        folder = self.root / "cancel"
+        project = create_project(folder, [self.source], alignment_confirmed=True, no_protected_regions=True)
+        self.app._project_ready((folder, project)); self.wait_for(lambda: not self.app.busy)
+        self.app.conversation.set("a-saved-session")
+        with patch("mix_revision.desktop.messagebox.askyesno", return_value=False) as disclosure, \
+             patch("mix_revision.desktop.filedialog.asksaveasfilename") as chooser:
+            self.app._export_log()
+        self.assertIn("not automatically redacted", disclosure.call_args.args[1])
+        chooser.assert_not_called()
 
 
 if __name__ == "__main__":

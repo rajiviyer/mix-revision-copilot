@@ -138,11 +138,18 @@ class Session:
     def revoke_provider_consent(self):
         self._consent = False
 
-    def user_message(self, text):
+    def user_message(self, text, *, display_text=None, host_generated=False):
         if not isinstance(text, str) or not text.strip() or len(text) > 100_000:
             raise SessionError("Enter a nonempty message within the size limit.")
+        if display_text is not None and (not isinstance(display_text, str) or len(display_text) > 100_000):
+            raise SessionError("Invalid display text.")
         self.tools.clear_confirmation()
-        self._append("user", {"text": text}, {"role": "user", "content": text})
+        payload = {"text": text}
+        if display_text is not None:
+            payload["display_text"] = display_text
+        if host_generated:
+            payload["host_generated"] = True
+        self._append("user", payload, {"role": "user", "content": text})
 
     def confirm_edit(self, args, *, expected_project_sha256=None):
         """Host calls only after the user confirms the exact displayed edit."""
