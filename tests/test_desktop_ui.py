@@ -306,6 +306,45 @@ class DesktopUITests(unittest.TestCase):
         self.assertLessEqual(self.app.alignment_check.winfo_reqwidth(), self.app.alignment_check.winfo_width())
         self.assertLessEqual(self.app.no_protection_check.winfo_reqwidth(), self.app.no_protection_check.winfo_width())
 
+    def test_required_controls_fit_and_are_reachable_in_narrow_windows(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        pages = (
+            (self.app.setup_page, self.app.setup_tab,
+             (self.app.open_project_button, self.app.choose_stems_button, self.app.project_location_button,
+              self.app.parent_entry, self.app.name_entry, self.app.alignment_check, self.app.region_combo,
+              self.app.region_start_entry, self.app.region_end_entry, self.app.add_region_button,
+              self.app.no_protection_check, self.app.create_project_button)),
+            (self.app.edit_page, self.app.edit_tab,
+             (self.app.api_key_entry, self.app.model_entry, self.app.conversation_combo, self.app.connect_button,
+              self.app.edit_stem_combo, self.app.edit_start_entry, self.app.edit_end_entry,
+              self.app.edit_gain_entry, self.app.render_button)),
+            (self.app.compare_page, self.app.compare_tab,
+             (self.app.render_combo, self.app.verify_button, self.app.load_comparison_button,
+              self.app.play_button, self.app.pause_button, self.app.before_button, self.app.after_button)),
+        )
+        for width, height in ((1100, 700), (944, 668), (720, 500)):
+            self.app.geometry(f"{width}x{height}+3000+10"); self.app.update()
+            for page, content, widgets in pages:
+                self.app.tabs.select(page); self.app.update()
+                canvas = self.app._scroll_pages[content]
+                for widget in widgets:
+                    with self.subTest(width=width, height=height, widget=str(widget)):
+                        offset = widget.winfo_rooty() - content.winfo_rooty()
+                        canvas.yview_moveto(max(0, offset / max(1, content.winfo_height())))
+                        self.app.update()
+                        self.assertTrue(widget.winfo_ismapped())
+                        self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                        self.assertGreaterEqual(widget.winfo_rootx(), canvas.winfo_rootx())
+                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                             canvas.winfo_rootx() + canvas.winfo_width())
+                        self.assertGreaterEqual(widget.winfo_rooty(), canvas.winfo_rooty())
+                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                             canvas.winfo_rooty() + canvas.winfo_height())
+            self.app.before_button.invoke(); self.assertEqual(self.app.choice.get(), "reference")
+            self.app.after_button.invoke(); self.assertEqual(self.app.choice.get(), "preview")
+
     def test_workflow_page_scrolls_without_stealing_chat_wheel(self):
         from types import SimpleNamespace
         from tkinter import ttk
