@@ -18,12 +18,13 @@ from .project import _inspect_wav, create_project
 from .tools import ProjectTools, seconds_to_frame
 
 
-BG = "#10151d"
-PANEL = "#19222d"
-FIELD = "#222e3b"
-TEXT = "#e7eef5"
-MUTED = "#9badbd"
-ACCENT = "#70ddbc"
+BG = "#10151e"
+PANEL = "#192331"
+FIELD = "#263344"
+TEXT = "#edf3f8"
+MUTED = "#aabacc"
+ACCENT = "#7cdec4"
+SURFACE = "#111c28"
 
 
 class _LocalVerificationAdapter:
@@ -39,8 +40,11 @@ class MixRevisionApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Mix Revision Copilot")
-        self.geometry("1400x900")
-        self.minsize(1100, 700)
+        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
+        width = max(600, min(1440, screen_width - 80))
+        height = max(500, min(900, screen_height - 100))
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(1100, width), min(700, height))
         self.configure(bg=BG)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mix-worker")
         self.messages = queue.Queue()
@@ -58,6 +62,8 @@ class MixRevisionApp(tk.Tk):
         self._selection_version = 0
         self._render_generation = None
         self._pending_tool_calls = {}
+        self._activity_fraction = 0.62
+        self._scroll_pages = {}
         self._build_style()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -75,26 +81,44 @@ class MixRevisionApp(tk.Tk):
         style.configure("CardMuted.TLabel", background=PANEL, foreground=MUTED)
         style.configure("Heading.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 17, "bold"))
         style.configure("Brand.TLabel", background=BG, foreground=ACCENT, font=("Segoe UI", 11, "bold"))
-        style.configure("TButton", padding=(12, 7), background=FIELD, foreground=TEXT, borderwidth=0)
-        style.map("TButton", background=[("active", "#314455"), ("disabled", "#1b2630")])
-        style.configure("Accent.TButton", padding=(14, 8), background=ACCENT, foreground="#10251f", font=("Segoe UI", 10, "bold"))
+        style.configure("TButton", padding=(12, 8), background=FIELD, foreground=TEXT, borderwidth=0,
+                        relief="flat", focusthickness=1, focuscolor=ACCENT)
+        style.map("TButton", background=[("active", "#35485d"), ("disabled", "#1b2630")])
+        style.configure("Accent.TButton", padding=(14, 9), background=ACCENT, foreground="#10251f", borderwidth=0,
+                        relief="flat", font=("Segoe UI", 10, "bold"))
         style.map("Accent.TButton", background=[("active", "#9aeccf"), ("disabled", "#435e58")])
-        style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(18, 10), borderwidth=0)
-        style.map("TNotebook.Tab", background=[("selected", FIELD)], foreground=[("selected", TEXT)])
+        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 8))
+        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(18, 10), borderwidth=0,
+                        lightcolor=PANEL, darkcolor=PANEL, bordercolor=PANEL, focuscolor=PANEL)
+        style.map("TNotebook.Tab", background=[("selected", FIELD), ("active", "#2d3b4c")],
+                  foreground=[("selected", TEXT), ("active", TEXT)])
         style.configure("TCheckbutton", background=BG, foreground=TEXT)
         style.map("TCheckbutton", background=[("active", BG)])
-        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT)
-        style.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT, arrowcolor=TEXT)
+        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT,
+                        bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, padding=5)
+        style.map("TEntry", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)])
+        style.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT, arrowcolor=ACCENT,
+                        bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, padding=5)
+        style.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)],
+                  selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)])
+        style.configure("TRadiobutton", background=BG, foreground=TEXT)
+        style.map("TRadiobutton", background=[("active", BG)])
+        self.option_add("*TCombobox*Listbox.background", FIELD)
+        self.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", "#3b5968")
+        self.option_add("*TCombobox*Listbox.selectForeground", TEXT)
 
     def _build_ui(self):
-        header = ttk.Frame(self, padding=(24, 18, 24, 12))
+        header = ttk.Frame(self, padding=(24, 16, 24, 12))
         header.pack(fill="x")
-        ttk.Label(header, text="◈  MIX REVISION COPILOT", style="Brand.TLabel").pack(side="left")
+        brand = ttk.Frame(header); brand.pack(side="left")
+        ttk.Label(brand, text="◈  MIX REVISION", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(brand, text="COPILOT  /  YOUR MIX WORKSPACE", style="Muted.TLabel", font=("Segoe UI", 8)).pack(anchor="w")
         self.project_status = tk.StringVar(value="No project open")
         ttk.Label(header, textvariable=self.project_status, style="Muted.TLabel").pack(side="right")
 
         body = ttk.Panedwindow(self, orient="horizontal")
+        self.workspace_split = body
         body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
         left = ttk.Frame(body)
         right = ttk.Frame(body, style="Card.TFrame", padding=16)
@@ -102,15 +126,21 @@ class MixRevisionApp(tk.Tk):
         body.add(right, weight=2)
         self.tabs = ttk.Notebook(left)
         self.tabs.pack(fill="both", expand=True, padx=(0, 12))
-        self.setup_tab = ttk.Frame(self.tabs, padding=18)
-        self.edit_tab = ttk.Frame(self.tabs, padding=18)
-        self.compare_tab = ttk.Frame(self.tabs, padding=18)
-        self.tabs.add(self.setup_tab, text="01  Project")
-        self.tabs.add(self.edit_tab, text="02  Revision")
-        self.tabs.add(self.compare_tab, text="03  Compare")
+        self.setup_page = ttk.Frame(self.tabs)
+        self.edit_page = ttk.Frame(self.tabs)
+        self.compare_page = ttk.Frame(self.tabs)
+        self.setup_tab = self._scrolling_page(self.setup_page)
+        self.edit_tab = self._scrolling_page(self.edit_page)
+        self.compare_tab = self._scrolling_page(self.compare_page)
+        self.tabs.add(self.setup_page, text="01  Project")
+        self.tabs.add(self.edit_page, text="02  Revision")
+        self.tabs.add(self.compare_page, text="03  Compare")
         self._build_setup()
         self._build_edit()
         self._build_compare()
+        self.bind_all("<MouseWheel>", self._scroll_workflow, add="+")
+        self.bind_all("<Button-4>", self._scroll_workflow, add="+")
+        self.bind_all("<Button-5>", self._scroll_workflow, add="+")
 
         header_row = ttk.Frame(right, style="Card.TFrame"); header_row.pack(fill="x")
         ttk.Label(header_row, text="COPILOT", style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(side="left")
@@ -120,8 +150,13 @@ class MixRevisionApp(tk.Tk):
         export_menu.add_command(label="Offline verification…", command=lambda: self._export_log("local-verifications"))
         export_button.configure(menu=export_menu); export_button.pack(side="right")
         ttk.Label(right, text="Describe your revision and review the suggestion", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
-        chat_frame = ttk.Frame(right, style="Card.TFrame"); chat_frame.pack(fill="both", expand=True)
-        self.chat = tk.Text(chat_frame, bg="#121a23", fg=TEXT, relief="flat", wrap="word", padx=14, pady=12,
+        self.conversation_split = tk.PanedWindow(right, orient="vertical", bg=PANEL, borderwidth=0,
+                                                 sashwidth=9, sashrelief="flat", showhandle=True,
+                                                 handlesize=8, handlepad=4)
+        self.conversation_split.pack(fill="both", expand=True)
+        chat_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
+        self.conversation_split.add(chat_frame, minsize=110, stretch="always")
+        self.chat = tk.Text(chat_frame, bg=SURFACE, fg=TEXT, relief="flat", wrap="word", padx=16, pady=14,
                             font=("Segoe UI", 10), state="disabled")
         self.chat.tag_configure("you", foreground=ACCENT, font=("Segoe UI", 9, "bold"))
         self.chat.tag_configure("copilot", foreground="#b9caff", font=("Segoe UI", 9, "bold"))
@@ -139,15 +174,49 @@ class MixRevisionApp(tk.Tk):
         ttk.Button(controls, text="Send request / answer", style="Accent.TButton", command=self._ask).pack(side="left")
         self.activity_button = ttk.Button(controls, text="Show agent activity ▾", command=self._toggle_activity)
         self.activity_button.pack(side="right")
-        self.activity_frame = ttk.Frame(right, style="Card.TFrame")
-        self.trace = tk.Text(self.activity_frame, height=8, bg="#121a23", fg=TEXT, insertbackground=TEXT, relief="flat",
+        self.activity_frame = ttk.Frame(self.conversation_split, style="Card.TFrame")
+        activity_header = ttk.Frame(self.activity_frame, style="Card.TFrame"); activity_header.pack(fill="x", pady=(2, 5))
+        ttk.Label(activity_header, text="AGENT ACTIVITY", style="Card.TLabel", font=("Segoe UI", 9, "bold")).pack(side="left")
+        ttk.Label(activity_header, text="Drag divider to resize", style="CardMuted.TLabel", font=("Segoe UI", 8)).pack(side="right")
+        activity_text = ttk.Frame(self.activity_frame, style="Card.TFrame"); activity_text.pack(fill="both", expand=True)
+        self.trace = tk.Text(activity_text, height=10, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat",
                              wrap="word", padx=10, pady=8, font=("Consolas", 9), state="disabled")
-        scroll = ttk.Scrollbar(self.activity_frame, command=self.trace.yview)
+        scroll = ttk.Scrollbar(activity_text, command=self.trace.yview)
         self.trace.configure(yscrollcommand=scroll.set)
         self.trace.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
         self._activity_visible = False
         self.status = tk.StringVar(value="Create or open a project to begin.")
         ttk.Label(self, textvariable=self.status, style="Muted.TLabel", padding=(24, 0, 24, 12)).pack(fill="x")
+
+    def _scrolling_page(self, page):
+        canvas = tk.Canvas(page, bg=BG, highlightthickness=0, borderwidth=0)
+        scroll = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        content = ttk.Frame(canvas, padding=(16, 12, 16, 18))
+        self._scroll_pages[content] = canvas
+        window = canvas.create_window(0, 0, anchor="nw", window=content)
+        content.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+        return content
+
+    def _scroll_workflow(self, event):
+        # Let text, lists and interactive controls keep their own wheel behavior.
+        if isinstance(event.widget, (tk.Text, tk.Listbox, ttk.Combobox, ttk.Scale, ttk.Scrollbar)):
+            return
+        widget = event.widget
+        while widget is not None:
+            if widget in self._scroll_pages:
+                if getattr(event, "num", None) in (4, 5):
+                    steps = -1 if event.num == 4 else 1
+                else:
+                    delta = getattr(event, "delta", 0)
+                    if not delta: return
+                    steps = -max(1, abs(delta) // 120) if delta > 0 else max(1, abs(delta) // 120)
+                self._scroll_pages[widget].yview_scroll(steps, "units")
+                return "break"
+            widget = getattr(widget, "master", None)
 
     def _build_setup(self):
         frame = self.setup_tab
@@ -216,6 +285,7 @@ class MixRevisionApp(tk.Tk):
         ttk.Label(creds, textvariable=self.connection_label, style="CardMuted.TLabel").grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
         ttk.Button(creds, text="Disconnect", command=self._disconnect).grid(row=4, column=0, sticky="w", pady=(8, 0))
 
+        ttk.Label(frame, text="EDIT SETTINGS", style="Muted.TLabel", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(2, 8))
         form = ttk.Frame(frame); form.pack(fill="x")
         ttk.Label(form, text="Stem", width=15).grid(row=0, column=0, sticky="w", pady=6)
         self.edit_stem = tk.StringVar()
@@ -231,7 +301,7 @@ class MixRevisionApp(tk.Tk):
         row = ttk.Frame(frame); row.pack(fill="x", pady=16)
         self.render_button = ttk.Button(row, text="Review & render", style="Accent.TButton", command=self._review_render)
         self.render_button.pack(side="left")
-        ttk.Label(frame, text="Check and adjust the proposal before rendering. The agent cannot hear your audio.",
+        ttk.Label(frame, text="Review these settings before rendering. Saved chat does not restore old settings. The agent cannot hear your audio.",
                   style="Muted.TLabel", wraplength=700).pack(anchor="w")
 
     def _build_compare(self):
@@ -286,11 +356,23 @@ class MixRevisionApp(tk.Tk):
     def _toggle_activity(self):
         self._activity_visible = not self._activity_visible
         if self._activity_visible:
-            self.activity_frame.pack(fill="both", pady=(0, 4))
+            self.conversation_split.add(self.activity_frame, minsize=130, height=230, stretch="always")
+            self.after_idle(self._place_activity_divider)
             self.activity_button.configure(text="Hide agent activity ▴")
         else:
-            self.activity_frame.pack_forget()
+            height = self.conversation_split.winfo_height()
+            if height > 20:
+                fraction = self.conversation_split.sash_coord(0)[1] / height
+                if 0.1 <= fraction <= 0.9:
+                    self._activity_fraction = fraction
+            self.conversation_split.forget(self.activity_frame)
             self.activity_button.configure(text="Show agent activity ▾")
+
+    def _place_activity_divider(self):
+        if self._activity_visible and self.conversation_split.winfo_exists():
+            height = self.conversation_split.winfo_height()
+            if height > 250:
+                self.conversation_split.sash_place(0, 0, round(height * self._activity_fraction))
 
     def _clear_conversation_views(self):
         self._pending_tool_calls.clear()
@@ -549,7 +631,7 @@ class MixRevisionApp(tk.Tk):
             if self.session: self.session.close(); self.session = None
         self.executor.submit(close_old)
         self.status.set("Project ready. Connect a model to start a conversation.")
-        self.tabs.select(self.edit_tab)
+        self.tabs.select(self.edit_page)
         self._refresh_renders()
 
     def _connect(self):

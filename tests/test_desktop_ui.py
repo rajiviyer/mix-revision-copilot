@@ -231,6 +231,50 @@ class DesktopUITests(unittest.TestCase):
         self.assertIn("Preview checks did not pass for render example.", chat)
         self.assertNotIn("checks passed", chat)
 
+    def test_activity_panel_has_space_and_resizable_divider(self):
+        # Keep the test window outside the normal desktop while Tk computes layout.
+        self.app.geometry("1200x760+3000+10")
+        self.app.deiconify(); self.app.update()
+        self.app._trace("TEST", {"example": "keep this"})
+        self.app.prompt.delete("1.0", "end"); self.app.prompt.insert("1.0", "draft")
+        self.app._toggle_activity(); self.app.update()
+        self.assertGreaterEqual(self.app.activity_frame.winfo_height(), 130)
+        self.assertGreaterEqual(self.app.chat.winfo_height(), 110)
+        self.assertTrue(self.app.prompt.winfo_ismapped())
+        height = self.app.conversation_split.winfo_height()
+        self.app.conversation_split.sash_place(0, 0, round(height * 0.45))
+        self.app.update()
+        moved = self.app.conversation_split.sash_coord(0)[1]
+        self.app._toggle_activity(); self.app.update()
+        self.assertFalse(self.app.activity_frame.winfo_ismapped())
+        self.app._toggle_activity(); self.app.update()
+        restored = self.app.conversation_split.sash_coord(0)[1] / self.app.conversation_split.winfo_height()
+        self.assertLessEqual(abs(restored - moved / height), 0.04)
+        self.assertIn("keep this", self.app.trace.get("1.0", "end"))
+        self.assertEqual(self.app.prompt.get("1.0", "end").strip(), "draft")
+
+    def test_workflow_page_scrolls_without_stealing_chat_wheel(self):
+        from types import SimpleNamespace
+        from tkinter import ttk
+        self.app.geometry("1100x700+3000+10")
+        self.app.deiconify(); self.app.update()
+        canvas = self.app._scroll_pages[self.app.setup_tab]
+        ttk.Label(self.app.setup_tab, text="\n" * 40).pack()
+        self.app.update()
+        self.assertLess(canvas.yview()[1], 1.0)
+        self.app._scroll_workflow(SimpleNamespace(widget=self.app.setup_tab, delta=-120))
+        self.assertGreater(canvas.yview()[0], 0.0)
+        before = canvas.yview()
+        self.app._scroll_workflow(SimpleNamespace(widget=self.app.chat, delta=-120))
+        self.assertEqual(canvas.yview(), before)
+
+    def test_readonly_combobox_remains_legible(self):
+        from tkinter import ttk
+        from mix_revision.desktop import FIELD, TEXT
+        style = ttk.Style(self.app)
+        self.assertEqual(style.lookup("TCombobox", "fieldbackground", ("readonly",)), FIELD)
+        self.assertEqual(style.lookup("TCombobox", "foreground", ("readonly",)), TEXT)
+
     def test_agent_verification_result_in_live_and_resumed_chat(self):
         _, renders = self.open_project_with_renders()
         project_id = self.app.project["project_id"]
