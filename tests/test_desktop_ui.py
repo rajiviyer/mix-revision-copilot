@@ -306,6 +306,28 @@ class DesktopUITests(unittest.TestCase):
         self.assertLessEqual(self.app.alignment_check.winfo_reqwidth(), self.app.alignment_check.winfo_width())
         self.assertLessEqual(self.app.no_protection_check.winfo_reqwidth(), self.app.no_protection_check.winfo_width())
 
+    def test_activity_button_fits_on_small_displays_and_after_resizing(self):
+        self.app.minsize(600, 500)
+        self.app.geometry("640x500+3000+10")
+        self.app.deiconify(); self.app.update()
+        for width in (640, 600, 1100, 600):
+            self.app.geometry(f"{width}x500+3000+10"); self.app.update()
+            for visible in (False, True):
+                with self.subTest(width=width, visible=visible):
+                    if self.app._activity_visible != visible:
+                        self.app.activity_button.invoke(); self.app.update()
+                    button = self.app.activity_button
+                    controls = button.master
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertGreaterEqual(button.winfo_rootx(),
+                                            self.app.send_button.winfo_rootx() + self.app.send_button.winfo_width())
+                    self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                         controls.winfo_rootx() + controls.winfo_width())
+                    self.assertTrue(button.cget("text").startswith("Hide" if visible else "Show"))
+                    self.assertEqual(self.app.activity_frame.winfo_ismapped(), visible)
+            self.app.activity_button.invoke(); self.app.update()
+
     def test_required_controls_fit_and_are_reachable_in_narrow_windows(self):
         self.app.minsize(600, 500)
         self.app.geometry("1100x700+3000+10")

@@ -126,6 +126,7 @@ class MixRevisionApp(tk.Tk):
         body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
         left = ttk.Frame(body)
         right = ttk.Frame(body, style="Card.TFrame", padding=16)
+        self._copilot_panel = right
         body.add(left, weight=3)
         body.add(right, weight=2)
         self.tabs = ttk.Notebook(left)
@@ -239,6 +240,13 @@ class MixRevisionApp(tk.Tk):
 
     def _adapt_copilot_width(self, event):
         self.send_button.configure(text="Send" if event.width < 400 else "Send request / answer")
+        self._update_activity_button(event.width)
+
+    def _update_activity_button(self, width):
+        action = "Hide" if self._activity_visible else "Show"
+        arrow = "▴" if self._activity_visible else "▾"
+        label = "activity" if width < 400 else "agent activity"
+        self.activity_button.configure(text=f"{action} {label} {arrow}")
 
     def _wrapping_confirmation(self, parent, text, variable, **pack_options):
         check = tk.Checkbutton(parent, text=text, variable=variable, bg=BG, fg=TEXT,
@@ -435,7 +443,6 @@ class MixRevisionApp(tk.Tk):
         if self._activity_visible:
             self.conversation_split.add(self.activity_frame, minsize=105, height=230, stretch="always")
             self.after_idle(self._place_activity_divider)
-            self.activity_button.configure(text="Hide agent activity ▴")
         else:
             height = self.conversation_split.winfo_height()
             if height > 20:
@@ -443,7 +450,7 @@ class MixRevisionApp(tk.Tk):
                 if 0.1 <= fraction <= 0.9:
                     self._activity_fraction = fraction
             self.conversation_split.forget(self.activity_frame)
-            self.activity_button.configure(text="Show agent activity ▾")
+        self._update_activity_button(self._copilot_panel.winfo_width())
 
     def _place_activity_divider(self):
         if self._activity_visible and self.conversation_split.winfo_exists():
