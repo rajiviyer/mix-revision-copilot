@@ -1,11 +1,12 @@
 # Mix Revision Copilot
 
-A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems. The first desktop workflow is under independent review.
+A standalone assistant for producers and mixing engineers to make and inspect bounded revisions to their own stems.
 
 - [Product contract](docs/product-contract.md)
 - [Architecture and tool contracts](docs/architecture.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [First review task](tasks/0001-product-and-architecture.md)
+- [Session 3 demonstration guide](docs/assignment-demo.md)
 
 The first workflow imports aligned producer-supplied stems, applies a requested regional gain change, verifies the preview and compares before and after.
 
@@ -38,9 +39,15 @@ The replaceable adapter includes an OpenAI Responses implementation. The applica
 | --- | --- |
 | “What stems and protected regions are in this project?” | `inspect_project` |
 | “Turn voice.wav down 2 dB from 12 to 18 seconds.” | `inspect_project`, then `propose_gain_edit` prepares editable settings without rendering. |
-| “Turn the vocal down 2 dB from 12 to 18 seconds.” | The application converts seconds to frames and displays the resolved edit; after the user confirms it, `render_gain_preview` receives the frame bounds. |
-| “Check that the preview respects the edit and protected regions.” | `verify_preview` |
+| Confirm a proposed 12–18 second edit in **Review & render**. | The application converts seconds to frames; after confirmation, the model is asked to call `render_gain_preview`. The application automatically runs `verify_preview` after a successful render. |
+| Select **Verify selected** for a render. | The application runs `verify_preview` at the user's request. |
 
 Each tool has a strict schema and returns an error with a remedy. The application confirms the resolved edit through a separate trusted action; the model cannot approve it. See the architecture for arguments, results, and errors.
 
 The agent cannot hear or analyze the audio, identify unmarked sections, or know which creative change sounds best. It should ask when the stem or time range is unclear; check any suggested gain before approving it. A proposal alone never renders a preview.
+
+## Session 3 submission
+
+Watch the [Session 3 demo on YouTube](https://youtu.be/C7AxXkP3IPU) and see the [complete exported demo conversation and tool log](examples/demo-session.json). The log records project inspection, clarification, a gain proposal, confirmation, rendering, and automatic verification. The protected-region rejection shown in the video occurs in the UI before a tool call and is not in the conversation log. The import footage shows a separate project using the same original stem.
+
+The [demo guide](docs/assignment-demo.md) describes the workflow. A [redacted excerpt of an earlier interaction](examples/llm-trace-excerpt.md) shows a separate project inspection and clarification.
