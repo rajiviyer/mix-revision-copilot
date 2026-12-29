@@ -19,11 +19,11 @@ This guide uses the current regional-gain workflow. The agent can inspect projec
 6. **Demonstrate protection.** Return to **Revision**. Enter the same stem, 8.5–9.5 seconds, and −6 dB in the edit fields, then select **Review & render**. Show the overlap rejection. This validation can occur before a tool call, so do not claim this attempted edit must appear in the tool log. Return to a safe range before any further render.
 7. **Export the real log.** Use **Export log ▾ → Selected conversation…** and choose a new filename. Explain that the exported JSON contains the conversation and tool events, including automatic verification. A separately run offline verification uses a separate log; export it separately if you want to submit it. Inspect all logs before sharing: they can contain filenames, user text and identifiers and are not automatically redacted. Never include a key or audio file in the log.
 
-The [available real trace excerpt](../examples/llm-trace-excerpt.md) illustrates the first clarification only. It is not a full recording of this walkthrough. Save a complete export from your own successful run, review/redact it as needed, and add it to the repository for the assignment. If redacting, state that it was redacted and do not present it as byte-for-byte original.
+The [complete demo session export](../examples/demo-session.json) contains the real conversation, calls, results, confirmation, and automatic verification for the recorded revision. The protected-region rejection is shown in the video and occurs before a tool call, so it is not in that log. The import sequence was recorded in a separate project with the same stem. The [earlier trace excerpt](../examples/llm-trace-excerpt.md) illustrates clarification in a different session.
 
 ## Publication checklist
 
 1. Confirm permission to publish any audio heard or visible. Review the recording for private paths, keys, account details, filenames and other information you do not want to share.
-2. Inspect the full exported log for sensitive material and completeness: user messages, assistant messages, calls and results, confirmation, render and verification. Add the approved log to the repository and link it from the README. The excerpt alone does not cover the complete demo.
-3. Upload the recording to YouTube using your account and choose the intended visibility. Check the video and link work, then add the actual link to the README.
-4. Submit the GitHub repository and YouTube video links to the LMS. The video and complete approved log are still outstanding until these steps are done.
+2. The complete exported demo log is linked above and from the README. Inspect any new log for sensitive content before sharing it.
+3. The [recorded demo](https://youtu.be/C7AxXkP3IPU) is uploaded as an unlisted YouTube video.
+4. After this PR is reviewed and merged, submit the GitHub repository and YouTube video links to the LMS.

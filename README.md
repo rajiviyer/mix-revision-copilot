@@ -48,4 +48,6 @@ The agent cannot hear or analyze the audio, identify unmarked sections, or know 
 
 ## Session 3 submission
 
-The [demo guide](docs/assignment-demo.md) covers the complete workflow and the steps to record and publish it. A [redacted excerpt of a real interaction](examples/llm-trace-excerpt.md) shows project inspection and clarification; it is not the complete log for the demo. A full, reviewed conversation export and the YouTube video are still to be added after the demo is recorded.
+Watch the [Session 3 demo on YouTube](https://youtu.be/C7AxXkP3IPU) and see the [complete exported demo conversation and tool log](examples/demo-session.json). The log records project inspection, clarification, a gain proposal, confirmation, rendering, and automatic verification. The protected-region rejection shown in the video occurs in the UI before a tool call and is not in the conversation log. The import footage shows a separate project using the same original stem.
+
+The [demo guide](docs/assignment-demo.md) describes the workflow. A [redacted excerpt of an earlier interaction](examples/llm-trace-excerpt.md) shows a separate project inspection and clarification.
